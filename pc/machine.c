@@ -201,6 +201,11 @@ static void opl_sync(Machine *m) {
     double target = now_us(m) * m->audio_rate / 1e6;
     while (m->audio_gen_pos < target) {
         int16_t s[2];
+        if (GAME.audio_tick && m->audio_gen_pos >= m->tick_next) {
+            /* game code that runs once per millisecond of sound (FM effects) */
+            m->in_tick = 1; GAME.audio_tick(m); m->in_tick = 0;
+            m->tick_next = m->audio_gen_pos + m->audio_rate / 1000.0;
+        }
         OPL3_GenerateResampled(&m->opl, s);
         uint32_t used = m->audio_wpos - m->audio_rpos;
         if (used >= AUDIO_RING) m->audio_rpos++; /* overrun: drop oldest */
@@ -257,6 +262,11 @@ static uint8_t opl_status(Machine *m) {
     }
     if (st) st |= 0x80;
     return st | 0x06;  /* low bits as on a real OPL2 */
+}
+
+void machine_opl_write(Machine *m, int reg, uint8_t v) {
+    if (!m->in_tick) opl_sync(m);
+    OPL3_WriteReg(&m->opl, (uint16_t)reg, v);
 }
 
 static void opl_write_data(Machine *m, uint8_t v) {
@@ -398,12 +408,36 @@ static uint8_t vga_in(Machine *m, uint16_t port) {
     case 0x3DA: case 0x3BA: {
         m->stat_3da++;
         m->attr_flip = 0;
-        double t = fmod(now_us(m), VGA_FRAME_US);
+        /* the vertical retrace comes at the monitor's refresh rate (70 Hz on
+         * VGA), or at m->retrace_hz: a game that waits for it once per frame
+         * then runs at that frame rate when the emulated CPU is fast enough */
+        double frame = m->retrace_hz > 0 ? 1e6 / m->retrace_hz : VGA_FRAME_US;
+        double now = now_us(m);
+        double t = fmod(now, frame);
         uint8_t r = 0;
-        if (t >= VGA_FRAME_US - VGA_RETRACE_US) r |= 0x09;
-        else {
+        int in_retrace = t >= frame - VGA_RETRACE_US;
+        if (in_retrace) r |= 0x09;
+        if (in_retrace && !m->saw_retrace) m->retrace_count++;
+        m->saw_retrace = in_retrace;
+        /* retrace_idle: a tight loop reading this port waits for the retrace
+         * to begin or end. Instead of emulating every turn of the loop, let
+         * the CPU sleep until the next change (the game sees the same). */
+        if (m->retrace_idle) {
+            if (m->cpu.icount - m->last_3da_ic < 64) m->poll_3da_run++; else m->poll_3da_run = 0;
+            m->last_3da_ic = m->cpu.icount;
+            if (m->poll_3da_run >= 16 && m->in_slice) {
+                double wake = in_retrace ? now + (frame - t) : now + (frame - VGA_RETRACE_US - t);
+                if (wake - now > 20.0) {
+                    m->idle_until = wake;
+                    m->idle_skipped_us += (uint64_t)(wake - now);
+                    m->cpu.halted = 1;   /* ends the CPU slice after this IN */
+                    m->poll_3da_run = 0;
+                }
+            }
+        }
+        if (!in_retrace) {
             /* horizontal blanking toggles at 31.5 kHz */
-            double h = fmod(now_us(m), 31.78);
+            double h = fmod(now, 31.78);
             if (h > 25.4) r |= 0x01;
         }
         return r;
@@ -509,6 +543,8 @@ static void port_out(void *h, uint16_t port, uint8_t v) {
         m->spk_on = (v & 3) == 3;
         spk_to_opl(m, 0);
         return;
+    case 0x3D8: m->cga_mode = v; return;
+    case 0x3D9: m->cga_color = v; return;
     case 0x201:
         m->joy_trigger_us = now_us(m); m->joy_triggers++; m->joy_reads_at_trigger = m->joy_reads;
         if (m->joy_triggers == 1) { m->joy_cal_t = m->time_us; m->joy_cal_trig = 1; }
@@ -570,7 +606,29 @@ void machine_mouse_abs(Machine *m, double fx, double fy) {
     m->mouse_x = nx; m->mouse_y = ny;
     mouse_clip(m);
 }
+int machine_mouse_visible(Machine *m) {
+    if (!m->mouse_click_once) return m->mouse_phys;
+    for (int b = 0; b < 3; b++) {
+        int bit = 1 << b;
+        if (!(m->mouse_shown_btn & bit)) continue;
+        if (!m->mouse_seen[b]) { m->mouse_seen[b] = 1; m->mouse_seen_ic[b] = m->cpu.icount; m->mouse_seen_frame[b] = m->retrace_count; m->mouse_seen_dos[b] = m->dos_calls; continue; }
+        /* hide the press once the game has acted on it: at the next frame
+         * (menu loops wait for the retrace once per frame), when it goes to
+         * DOS after seeing the click (to list or load files for the next
+         * menu), or after about a frame's worth of instructions at the
+         * speed of an old PC */
+        if (m->retrace_count != m->mouse_seen_frame[b] || m->dos_calls != m->mouse_seen_dos[b] ||
+            m->cpu.icount - m->mouse_seen_ic[b] >= 40000) m->mouse_shown_btn &= ~bit;
+    }
+    return m->mouse_shown_btn;
+}
 void machine_mouse_buttons(Machine *m, int buttons) {
+    for (int b = 0; b < 3; b++) {
+        int bit = 1 << b;
+        if ((buttons & bit) && !(m->mouse_phys & bit)) { m->mouse_shown_btn |= bit; m->mouse_seen[b] = 0; }
+        if (!(buttons & bit)) m->mouse_shown_btn &= ~bit;
+    }
+    m->mouse_phys = buttons;
     for (int b = 0; b < 3; b++) {
         int was = (m->mouse_buttons >> b) & 1, now = (buttons >> b) & 1;
         if (!was && now) { m->mouse_press_cnt[b]++; m->mouse_press_x[b] = m->mouse_x; m->mouse_press_y[b] = m->mouse_y; }
@@ -612,6 +670,25 @@ int machine_render(Machine *m, uint32_t *rgba, int *w, int *h) {
                 }
         }
         if (m->post_fx && GAME.post_render && machine_in_3d(m)) GAME.post_render(m, rgba, *w, *h);
+        return 1;
+    }
+    if (m->vmode == 0x04 || m->vmode == 0x05) {
+        /* CGA 320x200x4: two interleaved banks at B800:0000 / B800:2000 */
+        static const uint8_t cgapal[16][3] = {
+            {0,0,0},{0,0,170},{0,170,0},{0,170,170},{170,0,0},{170,0,170},{170,85,0},{170,170,170},
+            {85,85,85},{85,85,255},{85,255,85},{85,255,255},{255,85,85},{255,85,255},{255,255,85},{255,255,255}};
+        int sel = m->cga_color, hi = (sel & 0x10) ? 8 : 0, map[4];
+        map[0] = sel & 15;
+        if (m->vmode == 0x05 || (m->cga_mode & 0x04)) { map[1] = 3 + hi; map[2] = 4 + hi; map[3] = 7 + hi; }
+        else if (sel & 0x20) { map[1] = 3 + hi; map[2] = 5 + hi; map[3] = 7 + hi; }
+        else { map[1] = 2 + hi; map[2] = 4 + hi; map[3] = 6 + hi; }
+        uint32_t pc[4];
+        for (int i = 0; i < 4; i++) pc[i] = 0xFF000000u | ((uint32_t)cgapal[map[i]][2] << 16) | ((uint32_t)cgapal[map[i]][1] << 8) | cgapal[map[i]][0];
+        *w = 320; *h = 200;
+        for (int y = 0; y < 200; y++) {
+            const uint8_t *row = m->mem + 0xB8000 + (y & 1) * 0x2000 + (y >> 1) * 80;
+            for (int x = 0; x < 320; x++) rgba[y * 320 + x] = pc[(row[x >> 2] >> (6 - 2 * (x & 3))) & 3];
+        }
         return 1;
     }
     if (m->vmode == 0x0D || m->vmode == 0x0E || m->vmode == 0x10 || m->vmode == 0x12) {
@@ -748,6 +825,15 @@ void machine_run(Machine *m, double us) {
         double next = end;
         if (m->next_irq0_us < next) next = m->next_irq0_us;
         if (m->kbq_head != m->kbq_tail && m->kb_next_us < next && m->kb_next_us > m->time_us) next = m->kb_next_us;
+        if (!c->halted) m->idle_until = 0; /* woken early by an interrupt */
+        if (c->halted && m->idle_until > 0) {
+            /* sleeping through a retrace wait loop (retrace_idle): wake at
+             * idle_until, or earlier for an interrupt (deliver_irq) */
+            double w = m->idle_until < next ? m->idle_until : next;
+            if (w > m->time_us) m->time_us = w;
+            if (m->time_us >= m->idle_until) { m->idle_until = 0; c->halted = 0; }
+            continue;
+        }
         if (c->halted) {
             if (!(c->fl & F_IF)) { machine_logf(m, 0, "CPU halted with interrupts disabled at %04X:%04X\n", c->s[CS], c->ip); m->exited = 1; break; }
             m->time_us = next > m->time_us ? next : m->time_us + 1;
@@ -861,6 +947,11 @@ static void pace_wait(Machine *m, double end) {
     m->time_us = next > m->time_us ? next : m->time_us + 1;
 }
 
+void machine_set_retrace(Machine *m, double hz, int idle) {
+    m->retrace_hz = hz > 0 ? hz : 0;
+    m->retrace_idle = idle;
+}
+
 void machine_set_frame_rate(Machine *m, double fps) {
     m->pace_fps = fps;
     m->pace_stall = 0;
@@ -871,6 +962,11 @@ void machine_set_frame_rate(Machine *m, double fps) {
 static void on_data_write(void *host, CPU *c, uint32_t a) {
     Machine *m = host;
     if (m->hires && GAME.view->data_write) GAME.view->data_write(m->hires, m, c, a);
+}
+
+static void on_addr_hook(void *host, CPU *c, int k) {
+    (void)c;
+    GAME.addr_hook((Machine *)host, k);
 }
 
 static void on_breakpoint(void *host, CPU *c) {
@@ -922,6 +1018,9 @@ static const uint8_t vga_default_16[16][3] = {
 
 void vga_set_mode(Machine *m, int mode, int clear) {
     m->vmode = mode & 0x7F;
+    m->cga_color = (m->vmode == 4 || m->vmode == 5) ? 0x30 : 0;
+    m->cga_mode = 0;
+    if (clear && m->vmode < 7) memset(m->mem + 0xB8000, 0, 0x4000);
     memset(m->seq, 0, sizeof m->seq);
     memset(m->gc, 0, sizeof m->gc);
     m->seq[2] = 0x0F;
@@ -953,6 +1052,14 @@ void vga_set_mode(Machine *m, int mode, int clear) {
         if (i >= 248) { vga_set_dac(m, i, 0, 0, 0); continue; }
         vga_set_dac(m, i, (uint8_t)(63 * inten * (1 - sat + sat * r)), (uint8_t)(63 * inten * (1 - sat + sat * g)), (uint8_t)(63 * inten * (1 - sat + sat * b)));
     }
+    if (m->vmode == 0x0D || m->vmode == 0x0E) {
+        /* 200-line EGA modes: as the VGA BIOS, DAC 0-63 hold the 16 CGA colours,
+         * bit 4 of the attribute value being the intensity (attr 0-7, 10h-17h) */
+        for (int i = 0; i < 64; i++) {
+            const uint8_t *c = vga_default_16[(i & 7) | ((i & 0x10) ? 8 : 0)];
+            vga_set_dac(m, i, c[0], c[1], c[2]);
+        }
+    }
     if (m->vmode == 0x10 || m->vmode == 0x12 || m->vmode < 4) {
         /* 16-colour modes map attribute values straight into DAC 0-63 (EGA style) */
         for (int i = 0; i < 64; i++) {
@@ -963,6 +1070,7 @@ void vga_set_mode(Machine *m, int mode, int clear) {
     }
     if (clear) {
         if (m->vmode == 0x13 || m->vmode >= 0x0D) { memset(m->mem + 0xA0000, 0, 0x10000); memset(m->vram, 0, 4 * 65536); }
+        else if (m->vmode >= 4 && m->vmode <= 6) memset(m->mem + 0xB8000, 0, 0x4000); /* CGA graphics: black */
         else for (int i = 0; i < 80 * 25; i++) { m->mem[0xB8000 + i * 2] = ' '; m->mem[0xB8000 + i * 2 + 1] = 7; }
     }
     m->planar = -1;
@@ -997,6 +1105,7 @@ Machine *machine_create(const char *gamedir, const char *exe, const char *args) 
     m->cpu.bp_hook = on_breakpoint;
     m->cpu.ret_hook = on_present_done;
     m->cpu.sh_hook = on_data_write;
+    if (GAME.addr_hook) m->cpu.addr_hook = on_addr_hook;
     m->pic_imr = 0xB8; /* timer, keyboard, cascade, mouse unmasked */
     m->pit_rw[0] = 3; m->pit_mode[0] = 3;
     m->next_irq0_us = pit_period_us(m, 0);
@@ -1039,6 +1148,7 @@ static void spk_key_off(Machine *m) {
 
 static void spk_to_opl(Machine *m, int pit) {
     if (m->spk_mode != 1 || m->audio_rate <= 0) return;
+    if (GAME.speaker_to_opl) { GAME.speaker_to_opl(m, pit); return; }
     if (!m->spk_opl_ready) {
         static const uint8_t regs[][2] = {
             {0x32, 0x21}, {0x72, 0xF0}, {0x92, 0x0F}, {0xF2, 0x00}, /* operator 1: sustain, mult 1 */

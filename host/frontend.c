@@ -570,6 +570,12 @@ static void update_title(App *a) {
  * game frame stays on the screen for the same number of refreshes. Only when
  * the main loop runs at the refresh rate (vsync), else frame_rate as is. */
 static void set_status(App *a, const char *msg);
+/* the frame rate as the game gets it: the emulated monitor's refresh rate
+ * (frame_by_retrace) or a hold of the frame-present routine */
+static void set_game_rate(App *a, double r) {
+    if (GAME.frame_by_retrace) machine_set_retrace(a->m, r, 1);
+    else machine_set_frame_rate(a->m, r);
+}
 static void apply_rate(App *a) {
     a->pace_n = 0;
     if (a->cfg.frame_pacing && a->cfg.frame_rate > 0 && a->refresh >= 30 && a->pace_avg > 0.7 / a->refresh) {
@@ -589,7 +595,7 @@ static void apply_rate(App *a) {
         }
     }
     double r = a->pace_n ? a->refresh / a->pace_n : a->cfg.frame_rate;
-    if (r != a->pace_rate) { a->pace_rate = r; machine_set_frame_rate(a->m, r); }
+    if (r != a->pace_rate) { a->pace_rate = r; set_game_rate(a, r); }
 }
 static void check_refresh(App *a) {
     SDL_DisplayID d = SDL_GetDisplayForWindow(a->win);
@@ -1497,7 +1503,7 @@ int main(int argc, char **argv) {
     }
     if (a->gl) crtgl_set_monitor(a->gl, a->cfg.monitor < 0 ? GAME.ega_monitor : a->cfg.monitor);
     a->m->ips = a->cfg.mips;
-    machine_set_frame_rate(a->m, a->cfg.frame_rate);
+    set_game_rate(a, a->cfg.frame_rate);
     a->pace_rate = a->cfg.frame_rate;
     a->m->post_fx = a->cfg.sky_bands;
     a->m->typ_rate_hz = a->cfg.key_rate;
