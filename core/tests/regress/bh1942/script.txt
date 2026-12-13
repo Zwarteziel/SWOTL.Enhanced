@@ -1,0 +1,27 @@
+# Battlehawks 1942: start, menu, training mission "Gunnery Fundamentals", 15 s of flight
+3000 shot s03
+8000 shot s08
+15000 shot s15
+15500 key 1C
+20000 shot s20
+20500 key 1C
+25000 shot s25
+26000 joy 0 0 1
+26300 joy 0 0 0
+30000 shot s30
+31000 joy 0 0 1
+31300 joy 0 0 0
+35000 shot s35
+36000 joy 0 0 1
+36300 joy 0 0 0
+41000 joy 0 0 1
+41300 joy 0 0 0
+46000 joy 0 0 1
+46300 joy 0 0 0
+47000 shot s47
+48000 joy -0.6 0.4 0
+52000 shot s52
+52000 joy 0.5 -0.3 1
+56000 shot s56
+56500 joy 0 0 0
+60000 shot s60

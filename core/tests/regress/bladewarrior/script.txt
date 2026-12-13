@@ -1,0 +1,23 @@
+# Blade Warrior: logo, main menu, new game, walk right, sword, map, back, walk left
+0 intro 4770
+2000 shot a02
+6000 shot a06
+12000 shot a12
+13000 mouse 0.5 0.45
+13500 hold 1 150
+18000 shot b18
+19000 down 4D
+24000 shot b24
+26000 up 4D
+26500 down 1D
+26600 key 4D
+27200 up 1D
+28000 shot b28
+30000 key 32
+32000 shot b32
+32000 shot b32
+33000 key 01
+36000 shot b36
+36500 down 4B
+40000 shot b40
+40500 up 4B

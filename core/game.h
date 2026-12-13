@@ -1,0 +1,123 @@
+/* Lucasfilm WW2 Air Combat core - what each game gives the core.
+ * GPL-3.0-or-later.
+ *
+ * The core (CPU, BIOS/DOS, PC hardware, frontend, CRT shaders) is the same
+ * for Battlehawks 1942, Their Finest Hour and Secret Weapons of the
+ * Luftwaffe. Each game repository defines one GameInfo called GAME, with
+ * its name, its program, its command line and optional hooks into the
+ * emulated machine. Every hook may be NULL. */
+#ifndef LWAC_GAME_H
+#define LWAC_GAME_H
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include "cpu.h"
+#include "config.h"
+
+struct Machine;
+
+/* Optional high-resolution 3D view (see SWOTL Enhanced, hires.c). The core
+ * calls these from the CPU hooks it owns; 'v' is what create() returned. */
+typedef struct GameView {
+    void *(*create)(void);
+    void (*destroy)(void *v);
+    /* about once per emulated second: find the game's routines */
+    int (*scan)(void *v, struct Machine *m, int in_3d);
+    void (*detach)(void *v, struct Machine *m);
+    void (*present)(void *v, struct Machine *m, CPU *c);      /* cpu.watch_hook */
+    /* when the frame-present routine has returned (the frame is on the
+     * screen); the core also holds the frame rate there */
+    void (*present_done)(void *v, struct Machine *m, CPU *c); /* cpu.ret_hook */
+    void (*breakpoint)(void *v, struct Machine *m, CPU *c);   /* cpu.bp_hook */
+    void (*data_write)(void *v, struct Machine *m, CPU *c, uint32_t a); /* cpu.sh_hook */
+    int (*compose)(void *v, struct Machine *m, int n, uint32_t *out);
+    void (*debug)(void *v, struct Machine *m, FILE *out);
+    const char *(*state)(void *v);
+} GameView;
+
+typedef struct GameInfo {
+    const char *name;         /* "Their Finest Hour Enhanced": window title, messages */
+    const char *short_name;   /* "tfh": tfh-enhanced.ini, tfh-rec-0001.avi, tfh0001.bmp */
+    /* window icon: RGBA pixels (0xAARRGGBB), largest first, sizes in icon_size
+     * (0 ends the list); NULL = none (Windows also takes the .exe's icon) */
+    /* keys for the look-around views of the right stick and the hat, by
+     * direction: right, up-right, up, up-left, left, down-left, down,
+     * down-right, then forward (scancodes); NULL = the numeric keypad */
+    const int *look_keys;
+    const uint32_t *const *icon;
+    const int *icon_size;
+    const char *exe[4];       /* the game's program, tried in this order; NULL ends */
+    const char *files_hint;   /* what the game folder holds, for the "not found" message */
+    const char *original;     /* "Their Finest Hour (1989)", for the ini file */
+    int ega_monitor;          /* monitor=auto: 1 = EGA monitor, 0 = VGA monitor */
+    const char *args_example; /* example for args= in the ini file */
+    /* default emulated CPU speed (mips=) in million instructions per second;
+     * 0 = the core default (40). The 1988/1989 games run per frame, so their
+     * speed follows the CPU speed: they get the speed of their machines. */
+    double default_mips;
+    /* default frame_rate=: frames per second held in the 3D view (the CPU
+     * runs up to 3x faster in heavy scenes and waits in light ones), so a
+     * game that runs per frame keeps its speed when the screen gets busy;
+     * 0 = off */
+    double default_fps;
+    /* 1 = the game calibrates the joystick at start (centre, upper left, lower
+     * right, each confirmed with the button) and the core answers that for
+     * the player; 2 = the same with the centre once more at the end; 0 = the
+     * game does not, and the stick is passed on as is. A profile can also
+     * set machine.joy_autocal itself when it sees the game ask. */
+    int joy_autocal;
+    /* 1 = the game's menus are driven by the joystick (move to step through
+     * the choices, button to select): in menus the gamepad and flight stick
+     * go to the joystick port, as in flight. 0 = in menus they drive the
+     * mouse pointer and buttons 1/2 click (games with a pointer). */
+    int menu_joystick;
+
+    void (*defaults)(Config *c);
+    /* game-specific lines of the [game] section of the ini file */
+    void (*ini_write)(FILE *f, const Config *c);
+    int (*ini_read)(Config *c, const char *key, const char *value); /* 1 = known key */
+    /* the game's command line; joy = a joystick is offered to the game */
+    void (*build_args)(const Config *c, int joy, char *out, size_t n);
+    /* keys typed for the player at start-up, e.g. the answer to a graphics
+     * menu: up to 15 scancodes (0 ends), each pressed and released after
+     * 'startup_delay_ms' of emulated time and then 300 ms apart. joy = a
+     * joystick is offered to the game. The automatic joystick calibration
+     * (joy_autocal) starts after these keys. */
+    void (*startup_keys)(const Config *c, int joy, uint8_t *codes);
+    double startup_delay_ms;
+    /* a short note for the status line when a key is pressed (once), or NULL */
+    const char *(*key_note)(const Config *c, int scancode, int in_3d);
+
+    /* machine hooks */
+    void (*scan)(struct Machine *m);    /* about once per emulated second */
+    /* touches up the finished picture of the 3D view (0xAABBGGRR pixels),
+     * when Machine.post_fx is on (ini sky_bands=1); NULL = none */
+    void (*post_render)(struct Machine *m, uint32_t *rgba, int w, int h);
+    const char *post_help;   /* ini comment for sky_bands= */
+    /* called when the game starts putting a finished frame on the screen
+     * (the frame-present routine): to note state that belongs to that
+     * frame, e.g. for post_render; NULL = none */
+    void (*frame_shown)(struct Machine *m);
+    int (*throttle)(struct Machine *m); /* player's throttle 0-255 as the game holds it, or -1 */
+    const GameView *view;               /* NULL: no high-resolution 3D view */
+    /* a sound source of the game's own (music, effects) on a stream of its
+     * own, filled by SDL's audio thread as the sound card asks for more, so
+     * that a busy moment in the main thread cannot interrupt it; NULL = none */
+    const struct GameAudio *audio;
+    const char *view_help;              /* ini comment lines for hires= (with "; ") */
+} GameInfo;
+
+/* A game's own sound source (GameInfo.audio). create runs once at start-up;
+ * update runs in the main thread after every machine_run (to pass on what
+ * the emulation decided, e.g. "the music is wanted"); render runs in the
+ * audio thread and writes interleaved stereo 16-bit samples. update and
+ * render run in different threads: share only atomics between them. */
+typedef struct GameAudio {
+    void *(*create)(int rate);
+    void (*update)(void *src, struct Machine *m);
+    void (*render)(void *src, int16_t *out, int frames);
+} GameAudio;
+
+extern const GameInfo GAME;
+
+#endif

@@ -1,0 +1,15 @@
+# BloodNet (CD-ROM, read from the ISO): MicroProse logo, title, opening text, the bar, briefing, Van Helsing's penthouse
+3000 shot a03
+8000 shot a08
+14000 shot a14
+14000 key 39 0
+18000 shot b18
+19000 key 39 0
+23000 shot b23
+24000 key 39 0
+28000 shot b28
+29000 key 39 0
+33000 shot b33
+34000 key 39 0
+38000 shot b38
+44000 shot b44

@@ -1,0 +1,17 @@
+# Shadow Sorcerer: SSI logo, title, opening text, Journal entry 1, the map, travel
+2000 key 39 0
+3000 shot a03
+6000 key 39 0
+9000 shot a09
+10000 mouse 0.5 0.5
+11000 click 1
+15000 shot a15
+16000 click 1
+20000 shot a20
+21000 mouse 0.3 0.7
+21500 click 1
+26000 shot a26
+27000 mouse 0.7 0.35
+27500 click 1
+33000 shot a33
+40000 shot a40

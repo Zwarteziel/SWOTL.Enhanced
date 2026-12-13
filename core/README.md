@@ -1,0 +1,68 @@
+# ZWZ.DOS.Enhanced.Core
+
+The shared core of the Zwarteziel *Enhanced* projects, which run MS-DOS games on modern Windows from the original game files, with an SDL3 frontend, CRT shaders and modern controllers.
+
+This repository is not a program by itself. Each game repository contains a copy of it in its `core/` folder (as a git subtree), plus its own game profile and game code.
+
+| Game | Project | Status |
+|---|---|---|
+| Battlehawks 1942 (1988) | [BH1942.Enhanced](https://github.com/Zwarteziel/BH1942.Enhanced) | uses the core |
+| Their Finest Hour: The Battle of Britain (1989) | [TFH-BOB.Enhanced](https://github.com/Zwarteziel/TFH-BOB.Enhanced) | uses the core |
+| Secret Weapons of the Luftwaffe (1991) | [SWOTL.Enhanced](https://github.com/Zwarteziel/SWOTL.Enhanced) | moves to the core next |
+| Blade Warrior (1991) | [BladeWarrior.Enhanced](https://github.com/Zwarteziel/BladeWarrior.Enhanced) | planned |
+| Shadow Sorcerer (1991) | [ShadowSorcerer.Enhanced](https://github.com/Zwarteziel/ShadowSorcerer.Enhanced) | planned |
+| BloodNet (1993) | BloodNet.Enhanced | planned |
+
+The core grew out of the [Lucasfilm WW2 Air Combat core](https://github.com/Zwarteziel/Lucasfilm-WW2AirCombat.Core), whose history it keeps.
+
+## What is in the core
+
+- `host/`: everything on the side of the modern PC.
+  - `frontend.c`: SDL3 frontend: window and full screen, scaling, gamepad and flight stick, keyboard as a virtual stick, ini file, diagnostic recording. Sound: one audio device with a stream for the emulated PC and, where the game has one, a stream for the game's own sound source (`GameInfo.audio`), which SDL's audio thread fills itself, so a busy moment in the main thread cannot interrupt it. Frame pacing: with `frame_pacing=on` the frame rate is fitted to the monitor (the nearest rate that divides its refresh rate) and the emulation advances in whole monitor frames.
+  - `crt_gl.c`: OpenGL presentation with the CRT shaders of DOSBox Staging 0.83, for a VGA monitor (double scan) and an EGA monitor (single scan, EGA colours).
+  - `recorder.c`: diagnostic AVI recording.
+  - `config.h`: the settings from the ini file.
+- `pc/`: the emulated PC.
+  - `cpu.c`: 8086/80186/80286 real-mode interpreter.
+  - `machine.c`: timing per instruction, PIC, PIT, keyboard with typematic repeat, CGA/EGA/VGA (planar and mode 13h), OPL2 (Nuked-OPL3), joystick port, mouse.
+  - `hle.c`: BIOS and DOS services implemented on the host; all time the program sees comes from one emulated clock (its local time worked out once per emulated second).
+- `game.h`: the game profile (see below).
+- `core.sh`: the core's source files and include paths, for a game's `build.sh`.
+- `tools/headless.c`: test runner without a window (scripted input, screenshots, sound).
+- `tools/unexepack.py`, `tools/unlzexe.py`: unpack EXEPACK and LZEXE programs for analysis.
+- `tests/`: CPU tests against the SingleStepTests suite, and regression tests per game (`tests/regress`).
+
+Still to come, as the other games move to the core: a second processor (80386 real mode, from BloodNet) chosen per game, and sound devices as modules in `sound/` (OPL3, MT-32, SC-55, MOD, Ogg).
+
+## The game profile
+
+A game repository defines one `GameInfo` called `GAME` (see `game.h`): the name, the game's program, its command line, the game-specific lines of the ini file, keys typed at start-up (for example the answer to a graphics menu), whether the game looks best on an EGA or a VGA monitor, and optional hooks into the machine. A game repository also has `src/version.h` (`APP_VERSION`, `APP_VERSION_NUM`).
+
+The rule: a game never changes anything in `core/`. When a game needs something the core does not offer, the core gets a new hook, for all games.
+
+## Building a game
+
+A game's `build.sh` sources `core.sh` and uses what it defines:
+
+```
+C=core
+. $C/core.sh
+$CC ... $CORE_INC -Isrc -o build/win/Game-Enhanced.exe $CORE_SRC src/game.c ...
+cc ... $CORE_INC -Isrc -o build/headless $CORE_HEADLESS_SRC src/game.c -lm
+```
+
+## Working on the core
+
+Changes to the core are made here first, or in a game's `core/` folder and pushed back. A game repository brings them in with:
+
+```
+git subtree pull --prefix=core https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core main --squash
+```
+
+Before a change goes in, the regression tests of all games that use the core should pass (see `tests/regress/README.md`).
+
+## Licence
+
+GPL-3.0-or-later, (c) Zwarteziel. Third-party parts: Nuked-OPL3 (LGPL-2.1-or-later, `third_party/`), shaders from DOSBox Staging 0.83 (MIT, `third_party/dosbox-staging-shaders/`).
+
+The games themselves are (c) their publishers and are not included.

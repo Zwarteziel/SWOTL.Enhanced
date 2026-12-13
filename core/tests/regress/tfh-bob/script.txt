@@ -1,0 +1,16 @@
+# Their Finest Hour: "N" to the joystick question (mouse), credits, main menu,
+# Fly Training Flight, Spitfire, mission 1, briefing map, Go Flight, the cockpit
+4000 key 31
+8000 shot a08
+18000 click 1
+22000 shot a22
+23000 mouse 0.5 0.54
+23500 click 1
+27000 shot a27
+28000 click 1
+32000 shot a32
+33000 click 1
+37000 shot a37
+38000 click 1
+42000 shot a42
+48000 shot a48
