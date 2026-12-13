@@ -1,11 +1,21 @@
-/* Lucasfilm WW2 Air Combat core - real-mode x86 (8086/80186/80286 real mode) interpreter.
+/* ZWZ.DOS.Enhanced.Core - the processor, for the rest of the core: one
+ * interface for two interpreters, chosen per game when it is built.
+ *   pc/cpu86.c   8086 / 80186 / 80286 in real mode (CPU.model: CPU_8086 for
+ *                the quirks of the 8088/8086 of an XT, CPU_286 otherwise)
+ *   pc/cpu386.c  80386 in real mode: 32-bit registers, FS/GS, the 0Fh
+ *                instructions, a small x87 subset (build with -DCORE_CPU386;
+ *                core.sh: CORE_CPU=386)
+ * Code outside the interpreters reads and writes registers with CPU_W,
+ * CPU_BL and CPU_BH, which work with both register files.
  * GPL-3.0-or-later. */
-#ifndef LWAC_CPU_H
-#define LWAC_CPU_H
+#ifndef ZWZ_CPU_H
+#define ZWZ_CPU_H
 #include <stdint.h>
 
-enum { AX, CX, DX, BX, SP, BP, SI, DI };
-enum { ES, CS, SS, DS };
+enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
+enum { AX = EAX, CX = ECX, DX = EDX, BX = EBX, SP = ESP, BP = EBP, SI = ESI, DI = EDI };
+enum { ES, CS, SS, DS, FS, GS };   /* FS and GS: 386 only */
+enum { CPU_286 = 0, CPU_8086, CPU_386 };   /* CPU.model */
 
 #define F_CF 0x0001
 #define F_PF 0x0004
@@ -17,14 +27,26 @@ enum { ES, CS, SS, DS };
 #define F_DF 0x0400
 #define F_OF 0x0800
 
+/* 1 MB + HMA */
 #define MEM_SIZE (0x110000 + 16)
+#define CPU_HOOKS 32
 
 typedef struct CPU CPU;
 
 struct CPU {
+#ifdef CORE_CPU386
+    union { uint32_t r[8]; uint16_t w[16]; uint8_t b[32]; };
+    uint16_t s[6];
+    uint16_t ip;
+    uint32_t fl;
+    uint32_t cr0;
+    double fpr[8]; int ftop; uint16_t fsw, fcw, ftw;   /* x87 (only what games use; see cpu386.c) */
+#else
     uint16_t r[8];
     uint16_t s[4];
     uint16_t ip, fl;
+#endif
+    int model;                  /* CPU_286 / CPU_8086 (cpu86.c); CPU_386 (cpu386.c) */
     uint8_t *mem;               /* MEM_SIZE bytes */
     void *host;
 
@@ -32,10 +54,13 @@ struct CPU {
     void (*out8)(void *host, uint16_t port, uint8_t v);
     /* HLE trap: opcode F1 nn. */
     void (*hle)(void *host, CPU *c, uint8_t num);
-    /* Optional memory hooks for the VGA window (A0000-BFFFF) when planar. */
+    /* Optional memory hooks for the VGA window (A0000-AFFFF) when planar. */
     int vga_hooked;
     uint8_t (*vga_rd)(void *host, uint32_t addr);
     void (*vga_wr)(void *host, uint32_t addr, uint8_t v);
+    /* EMS page frame: the four 16 KB windows at E0000-EFFFF, mapped to these
+     * buffers (NULL = ordinary memory there) */
+    uint8_t *ems_win[4];
 
     uint64_t icount;            /* instructions executed */
     int halted;
@@ -52,10 +77,11 @@ struct CPU {
     uint64_t watch_hits;
     void (*watch_hook)(void *host, CPU *c); /* called before that instruction */
     /* address hooks: addr_hook(host, c, k) is called before the instruction
-     * at linear address hook_lin[k] (0 = unused); it may change registers
-     * and ip, and the CPU then goes on from there. Checked only while
-     * addr_hook is set (GameInfo.addr_hook). */
-    uint32_t hook_lin[8];
+     * at linear address hook_lin[k] (0 = unused, k < hook_n; hook_n 0 = 8);
+     * it may change registers and ip (or halt the CPU), and the CPU then
+     * goes on from there. Checked only while addr_hook is set. */
+    uint32_t hook_lin[CPU_HOOKS];
+    int hook_n;
     void (*addr_hook)(void *host, CPU *c, int k);
     /* one-shot: ret_hook is called when execution reaches linear address
      * ret_lin with SP == ret_sp (the return from a call); 0 = off */
@@ -82,6 +108,17 @@ struct CPU {
     void (*sh_hook)(void *host, CPU *c, uint32_t a);
 };
 
+/* the 16-bit and 8-bit registers, readable and writable (lvalues) */
+#ifdef CORE_CPU386
+#define CPU_W(c, i)  ((c)->w[(i) * 2])
+#define CPU_BL(c, i) ((c)->b[(i) * 4])
+#define CPU_BH(c, i) ((c)->b[(i) * 4 + 1])
+#else
+#define CPU_W(c, i)  ((c)->r[i])
+#define CPU_BL(c, i) (((uint8_t *)&(c)->r[i])[0])
+#define CPU_BH(c, i) (((uint8_t *)&(c)->r[i])[1])
+#endif
+
 void cpu_reset(CPU *c);
 /* Execute up to n instructions; returns number executed. */
 int cpu_run(CPU *c, int n);
@@ -91,11 +128,21 @@ void cpu_step(CPU *c);
 /* Raise a software/hardware interrupt now (pushes flags, cs, ip). */
 void cpu_interrupt(CPU *c, uint8_t num);
 
+#ifdef CORE_CPU386
+static inline uint32_t cpu_lin(CPU *c, uint16_t seg, uint32_t off) {
+    uint32_t a = ((uint32_t)seg << 4) + off;
+    if (!c->a20) a &= 0xFFFFF;
+    else if (a >= 0x110000) a &= 0xFFFFF;
+    return a;
+}
+#else
+/* the offset wraps within the segment, as on an 8086/286 */
 static inline uint32_t cpu_lin(CPU *c, uint16_t seg, uint16_t off) {
     uint32_t a = ((uint32_t)seg << 4) + off;
     if (!c->a20) a &= 0xFFFFF;
     return a;
 }
+#endif
 uint8_t  mem_rb(CPU *c, uint32_t a);
 uint16_t mem_rw(CPU *c, uint32_t a);
 void     mem_wb(CPU *c, uint32_t a, uint8_t v);
