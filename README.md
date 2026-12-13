@@ -1,6 +1,6 @@
 # SWOTL Enhanced
 
-Version 0.1.39
+Version 0.2.0
 
 Run **Secret Weapons of the Luftwaffe** (Lucasfilm Games, 1991) on modern Windows
 without installing DOSBox. You need your own copy of the original game files.
@@ -8,8 +8,10 @@ Tested with the original 1991 release and with the later 1994 release included i
 Lucasarts Air Combat Classics that included the P-38, P-80, He 162 and Do 335.
 
 The original `SWOTL.EXE` and its overlay files run inside a small PC emulation
-layer made for this one game. The layer covers the x86 CPU, DOS, BIOS, VGA, AdLib,
-joystick and mouse. SDL3 handles the window, scaling, sound and gamepads.
+layer, shared with the other Enhanced projects:
+[ZWZ.DOS.Enhanced.Core](https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core).
+The layer covers the x86 CPU, DOS, BIOS, VGA, AdLib, joystick and mouse. SDL3
+handles the window, scaling, sound and gamepads.
 
 ## What works
 
@@ -278,24 +280,27 @@ Limits of this first version:
 
 ## Building from source
 
-The release build is cross-compiled on Linux with clang, lld, mingw-w64 (built
-from source) and a static SDL3 3.2. See `build.sh`. The `tools/` folder has a
-headless test runner and a test harness for the CPU core. Set the environment
-variable `SWOTL_CLOCK` (seconds since 1970) to start the game's clock at a
-fixed time, so that test runs repeat exactly. The CPU core passes
-the SingleStepTests 8088 suite, apart from deliberate 286-style behaviour.
+The Windows build is cross-compiled on Linux with mingw-w64 and a static SDL3
+3.2 (see `build.sh`). The emulation layer is in `core/` (a git subtree of
+[ZWZ.DOS.Enhanced.Core](https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core), the core shared by the Enhanced projects).
+SWOTL's own parts are `src/game.c` (the game profile: command line, settings,
+the game's frame routine and throttle) and `src/hires.c` (the high-resolution
+3D view). `core/tools/headless.c` runs the game without a window from a script
+with key presses, mouse clicks and screenshots, for tests; the environment
+variable `LWAC_CLOCK` (seconds since 1970) starts the game's clock at a fixed
+time, so that test runs repeat exactly.
 
 ## Licences
 
 - SWOTL Enhanced source code: GPL-3.0-or-later, (c) 2026 Zwarteziel. See
   `LICENSE`.
-- Nuked-OPL3 (`third_party/opl3.c`, `opl3.h`): LGPL-2.1-or-later, (c) Nuke.YKT.
-  See `third_party/LICENSE.Nuked-OPL3`.
-- CRT shaders and image adjustments (`third_party/dosbox-staging-shaders`): MIT,
+- Nuked-OPL3 (`core/third_party/opl3.c`, `opl3.h`): LGPL-2.1-or-later, (c) Nuke.YKT.
+  See `core/third_party/LICENSE.Nuked-OPL3`.
+- CRT shaders and image adjustments (`core/third_party/dosbox-staging-shaders`): MIT,
   (c) The DOSBox Staging Team, Hyllian, Tyrells and others. See the README in
   that folder.
 - SDL3 (linked statically in the Windows build): zlib licence.
-- 8x8 BIOS font (`src/font8x8.inc`): derived from font8x8 by Daniel Hepper
+- 8x8 BIOS font (`core/pc/font8x8.inc`): derived from font8x8 by Daniel Hepper
   (public domain).
 - Secret Weapons of the Luftwaffe is (c) Lucasfilm Games / LucasArts. No game
   files are included.
