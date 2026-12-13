@@ -5,7 +5,7 @@
  * and the later one in LucasArts Air Combat Classics. Command line:
  * SWOTL <graphics> <sound> <detail> <joystick> <advanced> <...> <colours>,
  * e.g. SWOTL V A 5 Y N Y 16: V = VGA, A = AdLib (S = Sound Blaster,
- * N = none), ground detail 1-5, joystick Y/N, advanced flight controls Y/N. */
+ * I = PC speaker, N = none), ground detail 1-5, joystick Y/N, advanced flight controls Y/N. */
 #include <string.h>
 #include <stdlib.h>
 #include "game.h"
@@ -32,7 +32,10 @@ static int ini_read(Config *c, const char *k, const char *v) {
 
 static void build_args(const Config *c, int joy, char *out, size_t n) {
     int det = c->detail < 1 ? 1 : (c->detail > 5 ? 5 : c->detail);
-    snprintf(out, n, "V %c %d %c %c Y 16", c->sound == 2 ? 'S' : (c->sound ? 'A' : 'N'), det, joy ? 'Y' : 'N', c->advanced ? 'Y' : 'N');
+    /* sound: A = AdLib, S = Sound Blaster (its FM part only), I = PC speaker
+     * (sound effects, no music), N = none */
+    char snd = c->sound == 2 ? 'S' : c->sound == 3 ? 'I' : c->sound ? 'A' : 'N';
+    snprintf(out, n, "V %c %d %c %c Y 16", snd, det, joy ? 'Y' : 'N', c->advanced ? 'Y' : 'N');
 }
 
 /* SWOTL only has rudder keys, and only with advanced flight controls:

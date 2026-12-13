@@ -258,9 +258,12 @@ Limits of this first version:
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
   when a gamepad or joystick is connected or `keyboard_flight=stick`. With `off`, the arrow
   keys always work as classic keys.
-- `sound`: `1`/`adlib`, `sb` or `0`. SWOTL only uses the FM (AdLib) part of a
-  Sound Blaster: with the SB setting it writes to the same OPL2 ports and uses
-  no digital sound. Both settings therefore sound exactly the same.
+- `sound`: `1`/`adlib`, `sb`, `speaker` or `0` (off). SWOTL only uses the FM
+  (AdLib) part of a Sound Blaster: with the SB setting it writes to the same
+  OPL2 ports and uses no digital sound, so both sound exactly the same. With
+  `speaker` the game uses the PC speaker: sound effects, no music. The
+  `speaker` setting then chooses how they sound: `pc` (the PC speaker), `adlib`
+  (a softer FM tone) or `tandy` (the Tandy 1000 sound chip).
 - `volume`
 - `shader`: `crt-auto` (default), `crt-1080p`, `crt-1440p`, `crt-4k` or `none`.
 - `renderer`: `opengl` (default, needed for the shader) or `sdl`.
