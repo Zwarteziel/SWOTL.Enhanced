@@ -42,33 +42,33 @@ static inline uint16_t rd16(Machine *m, uint16_t s, uint16_t o) { return (uint16
 static inline void wr8(Machine *m, uint16_t s, uint16_t o, uint8_t v) { mem_wb(&m->cpu, cpu_lin(&m->cpu, s, o), v); }
 static inline void wr16(Machine *m, uint16_t s, uint16_t o, uint16_t v) { wr8(m, s, o, (uint8_t)v); wr8(m, s, (uint16_t)(o + 1), (uint8_t)(v >> 8)); }
 
-#define R(x) (c->r[x])
-#define AL ((uint8_t)c->r[AX])
-#define AHr ((uint8_t)(c->r[AX] >> 8))
-#define BLr ((uint8_t)c->r[BX])
-#define BHr ((uint8_t)(c->r[BX] >> 8))
-#define CLr ((uint8_t)c->r[CX])
-#define CHr ((uint8_t)(c->r[CX] >> 8))
-#define DLr ((uint8_t)c->r[DX])
-#define DHr ((uint8_t)(c->r[DX] >> 8))
-static inline void setAL(CPU *c, uint8_t v) { c->r[AX] = (uint16_t)((c->r[AX] & 0xFF00) | v); }
-static inline void setAH(CPU *c, uint8_t v) { c->r[AX] = (uint16_t)((c->r[AX] & 0x00FF) | (v << 8)); }
-static inline void setBL(CPU *c, uint8_t v) { c->r[BX] = (uint16_t)((c->r[BX] & 0xFF00) | v); }
-static inline void setBH(CPU *c, uint8_t v) { c->r[BX] = (uint16_t)((c->r[BX] & 0x00FF) | (v << 8)); }
-static inline void setCL(CPU *c, uint8_t v) { c->r[CX] = (uint16_t)((c->r[CX] & 0xFF00) | v); }
-static inline void setCH(CPU *c, uint8_t v) { c->r[CX] = (uint16_t)((c->r[CX] & 0x00FF) | (v << 8)); }
-static inline void setDL(CPU *c, uint8_t v) { c->r[DX] = (uint16_t)((c->r[DX] & 0xFF00) | v); }
-static inline void setDH(CPU *c, uint8_t v) { c->r[DX] = (uint16_t)((c->r[DX] & 0x00FF) | (v << 8)); }
+#define R(x) CPU_W(c, x)
+#define AL  CPU_BL(c, AX)
+#define AHr CPU_BH(c, AX)
+#define BLr CPU_BL(c, BX)
+#define BHr CPU_BH(c, BX)
+#define CLr CPU_BL(c, CX)
+#define CHr CPU_BH(c, CX)
+#define DLr CPU_BL(c, DX)
+#define DHr CPU_BH(c, DX)
+static inline void setAL(CPU *c, uint8_t v) { CPU_BL(c, AX) = v; }
+static inline void setAH(CPU *c, uint8_t v) { CPU_BH(c, AX) = v; }
+static inline void setBL(CPU *c, uint8_t v) { CPU_BL(c, BX) = v; }
+static inline void setBH(CPU *c, uint8_t v) { CPU_BH(c, BX) = v; }
+static inline void setCL(CPU *c, uint8_t v) { CPU_BL(c, CX) = v; }
+static inline void setCH(CPU *c, uint8_t v) { CPU_BH(c, CX) = v; }
+static inline void setDL(CPU *c, uint8_t v) { CPU_BL(c, DX) = v; }
+static inline void setDH(CPU *c, uint8_t v) { CPU_BH(c, DX) = v; }
 
 /* flags saved on the stack by INT: SS:SP -> IP, CS, FLAGS */
 static void stack_flag(Machine *m, uint16_t flag, int on) {
     CPU *c = &m->cpu;
-    uint16_t f = rd16(m, c->s[SS], (uint16_t)(c->r[SP] + 4));
+    uint16_t f = rd16(m, c->s[SS], (uint16_t)(CPU_W(c, SP) + 4));
     f = on ? (f | flag) : (f & (uint16_t)~flag);
-    wr16(m, c->s[SS], (uint16_t)(c->r[SP] + 4), f);
+    wr16(m, c->s[SS], (uint16_t)(CPU_W(c, SP) + 4), f);
 }
 static void set_cf(Machine *m, int on) { stack_flag(m, F_CF, on); }
-static void dos_error(Machine *m, uint16_t err) { m->cpu.r[AX] = err; m->last_error = err; set_cf(m, 1); }
+static void dos_error(Machine *m, uint16_t err) { CPU_W(&m->cpu, AX) = err; m->last_error = err; set_cf(m, 1); }
 /* re-execute the trap later (blocking call); enable interrupts like the BIOS would */
 static void block_retry(Machine *m) {
     CPU *c = &m->cpu;
@@ -383,7 +383,7 @@ static void int10(Machine *m) {
     case 0x00: vga_set_mode(m, AL, !(AL & 0x80)); break;
     case 0x01: break;
     case 0x02: wr8(m, 0x40, 0x50, DLr); wr8(m, 0x40, 0x51, DHr); break;
-    case 0x03: setDL(c, rd8(m, 0x40, 0x50)); setDH(c, rd8(m, 0x40, 0x51)); c->r[CX] = 0x0607; break;
+    case 0x03: setDL(c, rd8(m, 0x40, 0x50)); setDH(c, rd8(m, 0x40, 0x51)); CPU_W(c, CX) = 0x0607; break;
     case 0x05: break;
     case 0x06: case 0x07: {
         if (m->vmode < 4) {
@@ -400,8 +400,8 @@ static void int10(Machine *m) {
     }
     case 0x08: {
         int col = rd8(m, 0x40, 0x50), row = rd8(m, 0x40, 0x51);
-        if (m->vmode < 4) c->r[AX] = rd16(m, 0xB800, (uint16_t)((row * 80 + col) * 2));
-        else c->r[AX] = 0;
+        if (m->vmode < 4) CPU_W(c, AX) = rd16(m, 0xB800, (uint16_t)((row * 80 + col) * 2));
+        else CPU_W(c, AX) = 0;
         break;
     }
     case 0x09: case 0x0A: {
@@ -459,14 +459,14 @@ static void int10(Machine *m) {
         break;
     case 0x11:
         if (AL == 0x30) {
-            c->s[ES] = ROM_SEG; c->r[BP] = FONT_OFF; c->r[CX] = 8; setDL(c, 24);
+            c->s[ES] = ROM_SEG; CPU_W(c, BP) = FONT_OFF; CPU_W(c, CX) = 8; setDL(c, 24);
         }
         break;
     case 0x12:
-        if (BLr == 0x10) { setBH(c, 0); setBL(c, 3); c->r[CX] = 0x0009; }
+        if (BLr == 0x10) { setBH(c, 0); setBL(c, 3); CPU_W(c, CX) = 0x0009; }
         break;
     case 0x1A:
-        if (AL == 0) { setAL(c, 0x1A); c->r[BX] = 0x0008; }
+        if (AL == 0) { setAL(c, 0x1A); CPU_W(c, BX) = 0x0008; }
         break;
     case 0x1B: setAL(c, 0); break; /* functionality info: not supported */
     case 0x1C: setAL(c, 0); break;
@@ -487,12 +487,12 @@ static void int16(Machine *m) {
         head = (uint16_t)(head + 2); if (head >= 0x3E) head = 0x1E;
         wr16(m, 0x40, 0x1A, head);
         if (AHr == 0x00 && (k & 0xFF) == 0xE0) k &= 0xFF00;
-        c->r[AX] = k;
+        CPU_W(c, AX) = k;
         break;
     }
     case 0x01: case 0x11:
         if (head == tail) { stack_flag(m, F_ZF, 1); /* let time pass for polling loops */ }
-        else { uint16_t k = rd16(m, 0x40, head); if (AHr == 1 && (k & 0xFF) == 0xE0) k &= 0xFF00; c->r[AX] = k; stack_flag(m, F_ZF, 0); }
+        else { uint16_t k = rd16(m, 0x40, head); if (AHr == 1 && (k & 0xFF) == 0xE0) k &= 0xFF00; CPU_W(c, AX) = k; stack_flag(m, F_ZF, 0); }
         break;
     case 0x02: case 0x12: setAL(c, rd8(m, 0x40, 0x17)); if (AHr == 0x12) setAH(c, 0); break;
     case 0x03: break;
@@ -997,8 +997,8 @@ static void hle_dispatch(void *host, CPU *c, uint8_t num) {
         else if (R(AX) == 0x4300) setAL(c, 0);
         break;
     case 0x33: int33(m); break;
-    case 0x00: machine_logf(m, 0, "divide error at %04X:%04X\n", rd16(m, c->s[SS], (uint16_t)(c->r[SP] + 2)), rd16(m, c->s[SS], c->r[SP])); break;
-    case 0x06: machine_logf(m, 0, "invalid opcode at %04X:%04X\n", rd16(m, c->s[SS], (uint16_t)(c->r[SP] + 2)), rd16(m, c->s[SS], c->r[SP])); m->exited = 1; c->halted = 1; break;
+    case 0x00: machine_logf(m, 0, "divide error at %04X:%04X\n", rd16(m, c->s[SS], (uint16_t)(CPU_W(c, SP) + 2)), rd16(m, c->s[SS], CPU_W(c, SP))); break;
+    case 0x06: machine_logf(m, 0, "invalid opcode at %04X:%04X\n", rd16(m, c->s[SS], (uint16_t)(CPU_W(c, SP) + 2)), rd16(m, c->s[SS], CPU_W(c, SP))); m->exited = 1; c->halted = 1; break;
     default:
         machine_logf(m, 1, "unhandled int %02X AX=%04X\n", num, R(AX));
         break;
@@ -1124,17 +1124,17 @@ int hle_load_program(Machine *m, const char *exe, const char *args) {
             v += load;
             m->mem[a] = (uint8_t)v; m->mem[a + 1] = (uint8_t)(v >> 8);
         }
-        c->s[SS] = (uint16_t)(h[7] + load); c->r[SP] = h[8];
+        c->s[SS] = (uint16_t)(h[7] + load); CPU_W(c, SP) = h[8];
         c->s[CS] = (uint16_t)(h[11] + load); c->ip = h[10];
         machine_logf(m, 0, "loaded %s: %u bytes at %04X, entry %04X:%04X, PSP %04X, block %04X paras\n", exe, len, load, c->s[CS], c->ip, psp, blk_size);
     } else {
         memcpy(m->mem + (uint32_t)psp * 16 + 0x100, data, (size_t)size);
-        c->s[CS] = c->s[SS] = psp; c->ip = 0x100; c->r[SP] = 0xFFFE;
+        c->s[CS] = c->s[SS] = psp; c->ip = 0x100; CPU_W(c, SP) = 0xFFFE;
     }
     free(data);
     c->s[DS] = c->s[ES] = psp;
-    c->r[AX] = 0; c->r[BX] = 0; c->r[CX] = 0xFF; c->r[DX] = psp;
-    c->r[BP] = 0x091C; c->r[SI] = c->ip; c->r[DI] = c->r[SP];
+    CPU_W(c, AX) = 0; CPU_W(c, BX) = 0; CPU_W(c, CX) = 0xFF; CPU_W(c, DX) = psp;
+    CPU_W(c, BP) = 0x091C; CPU_W(c, SI) = c->ip; CPU_W(c, DI) = CPU_W(c, SP);
     c->fl = 0x0202;
     return 0;
 }

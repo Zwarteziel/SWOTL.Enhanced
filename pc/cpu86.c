@@ -1,5 +1,9 @@
-/* Lucasfilm WW2 Air Combat core - real-mode x86 interpreter (8086 + 80186/286 real-mode
- * instructions). Flags are computed eagerly. GPL-3.0-or-later. */
+/* ZWZ.DOS.Enhanced.Core - real-mode x86 interpreter: 8086 and the 80186/286
+ * real-mode instructions (CPU.model CPU_286), or an 8088/8086 as in an XT
+ * (CPU_8086: the 186/286 opcodes are the 8086's aliases, 0F is POP CS, PUSH
+ * SP pushes the new SP, PUSHF sets flag bits 12-15, shift counts are not
+ * masked, a divide error returns after the instruction and IDIV cannot give
+ * -128 / -32768). Flags are computed eagerly. GPL-3.0-or-later. */
 #include "cpu.h"
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +13,7 @@ static uint8_t parity_tab[256];
 /* ---------------------------------------------------------------- memory */
 uint8_t mem_rb(CPU *c, uint32_t a) {
     if (c->vga_hooked && a >= 0xA0000 && a < 0xB0000) return c->vga_rd(c->host, a);
+    if (a >= 0xE0000 && a < 0xF0000) { uint8_t *w = c->ems_win[(a >> 14) & 3]; if (w) return w[a & 0x3FFF]; }
     return c->mem[a];
 }
 void mem_wb(CPU *c, uint32_t a, uint8_t v) {
@@ -16,6 +21,8 @@ void mem_wb(CPU *c, uint32_t a, uint8_t v) {
         if (a < 0xB0000) {
             c->vram_writes++;
             if (c->vga_hooked) { c->vga_wr(c->host, a, v); return; }
+        } else if (a >= 0xE0000 && a < 0xF0000 && c->ems_win[(a >> 14) & 3]) {
+            c->ems_win[(a >> 14) & 3][a & 0x3FFF] = v; return;   /* EMS page frame */
         } else if (a >= 0xC0000 && a < 0x100000 && !c->rom_writable) {
             return; /* ROM */
         }
@@ -108,7 +115,7 @@ void cpu_reset(CPU *c) {
 }
 
 void cpu_interrupt(CPU *c, uint8_t num) {
-    cpu_push(c, c->fl);
+    cpu_push(c, c->model == CPU_8086 ? (uint16_t)(c->fl | 0xF000) : c->fl);
     cpu_push(c, c->s[CS]);
     cpu_push(c, c->ip);
     c->fl &= (uint16_t)~(F_IF | F_TF);
@@ -173,10 +180,29 @@ static uint16_t inc_dec(CPU *c, uint16_t a, int dec, int w) {
 static uint16_t shift(CPU *c, int op, uint16_t v, uint8_t cnt, int w) {
     int bits = w ? 16 : 8;
     uint32_t mask = w ? 0xFFFF : 0xFF, sign = w ? 0x8000 : 0x80;
-    cnt &= 0x1F;
+    if (c->model != CPU_8086) cnt &= 0x1F;   /* the 8086 shifts by the whole count */
     if (!cnt) return v;
     uint32_t x = v & mask;
     int cf = 0;
+    if (c->model == CPU_8086 && op >= 4) {
+        /* the 8086 shifts one bit at a time; OF comes from the last step.
+         * /6 is SETMO (all ones), undocumented */
+        if (op == 6) { x = mask; SETF(F_CF | F_OF | F_AF, 0); set_szp(c, x, w); return (uint16_t)x; }
+        uint32_t last = x;
+        for (int i = 0; i < cnt; i++) {
+            last = x;
+            if (op == 4) { cf = (x & sign) != 0; x = (x << 1) & mask; }
+            else if (op == 5) { cf = x & 1; x >>= 1; }
+            else { cf = x & 1; x = (x >> 1) | (x & sign); }
+        }
+        SETF(F_CF, cf);
+        if (op == 4) SETF(F_OF, ((x & sign) != 0) ^ cf);
+        else if (op == 5) SETF(F_OF, (last & sign) != 0);
+        else SETF(F_OF, 0);
+        SETF(F_AF, 0);
+        set_szp(c, x, w);
+        return (uint16_t)x;
+    }
     switch (op) {
     case 0:
         for (int i = 0; i < cnt; i++) { cf = (x & sign) != 0; x = ((x << 1) | cf) & mask; }
@@ -280,8 +306,8 @@ static uint16_t in16(CPU *c, uint16_t p) { return (uint16_t)(c->in8(c->host, p) 
 static void out16(CPU *c, uint16_t p, uint16_t v) { c->out8(c->host, p, (uint8_t)v); c->out8(c->host, (uint16_t)(p + 1), (uint8_t)(v >> 8)); }
 
 static void div_fault(CPU *c) {
-    /* 286+: return address is the faulting instruction */
-    c->ip = c->op_ip; c->s[CS] = c->op_cs;
+    /* 286+: return address is the faulting instruction; 8086: the next one */
+    if (c->model != CPU_8086) { c->ip = c->op_ip; c->s[CS] = c->op_cs; }
     cpu_interrupt(c, 0);
 }
 
@@ -378,6 +404,26 @@ static void step(CPU *c) {
         }
         break;
     }
+    if (c->model == CPU_8086) {
+        /* the 8086 has no 186/286 instructions: what these opcodes do there */
+        if (op >= 0x60 && op <= 0x6F) op = (uint8_t)(op + 0x10);       /* Jcc */
+        else if (op == 0xC0 || op == 0xC1) op = (uint8_t)(op + 2);     /* RET imm, RET */
+        else if (op == 0xC8 || op == 0xC9) op = (uint8_t)(op + 2);     /* RETF imm, RETF */
+        else if (op == 0x0F) { c->s[CS] = cpu_pop(c); return; }       /* POP CS */
+    } else {
+        /* the 286 rejects invalid forms (#UD, interrupt 6): a register
+         * operand where memory is needed, a reg field that names nothing */
+        uint8_t mr = c->mem[cpu_lin(c, c->s[CS], c->ip)];
+        int mod = mr >> 6, reg = (mr >> 3) & 7, inv = 0;
+        switch (op) {
+        case 0x62: case 0x8D: case 0xC4: case 0xC5: inv = mod == 3; break;
+        case 0x8C: inv = reg >= 4; break;
+        case 0x8E: inv = reg >= 4 || reg == CS; break;
+        case 0x8F: case 0xC6: case 0xC7: inv = reg != 0; break;
+        case 0xFF: inv = reg == 7 || (mod == 3 && (reg == 3 || reg == 5)); break;
+        }
+        if (inv) { c->ip = c->op_ip; c->s[CS] = c->op_cs; cpu_interrupt(c, 6); return; }
+    }
     ModRM m;
     int w = op & 1;
     uint16_t a, b, t;
@@ -430,7 +476,11 @@ static void step(CPU *c) {
     }
     case 0x37: case 0x3F: { /* AAA / AAS */
         if ((c->r[AX] & 0x0F) > 9 || (c->fl & F_AF)) {
-            if (op == 0x37) c->r[AX] += 0x106; else c->r[AX] -= 0x106;
+            if (c->model == CPU_8086) {   /* the 8086 adjusts AL and AH separately (no carry from AL) */
+                uint8_t al = (uint8_t)c->r[AX], ah = (uint8_t)(c->r[AX] >> 8);
+                al = (uint8_t)(op == 0x37 ? al + 6 : al - 6); ah = (uint8_t)(op == 0x37 ? ah + 1 : ah - 1);
+                c->r[AX] = (uint16_t)(ah << 8 | al);
+            } else if (op == 0x37) c->r[AX] += 0x106; else c->r[AX] -= 0x106;
             c->fl |= F_AF | F_CF;
         } else c->fl &= ~(F_AF | F_CF);
         c->r[AX] &= 0xFF0F;
@@ -442,8 +492,8 @@ static void step(CPU *c) {
         c->r[op & 7] = inc_dec(c, c->r[op & 7], 1, 1); break;
     case 0x50: case 0x51: case 0x52: case 0x53: case 0x55: case 0x56: case 0x57:
         cpu_push(c, c->r[op & 7]); break;
-    case 0x54: /* PUSH SP: 286 pushes old value */
-        t = c->r[SP]; cpu_push(c, t); break;
+    case 0x54: /* PUSH SP: 286 pushes the old value, 8086 the new one */
+        t = c->model == CPU_8086 ? (uint16_t)(c->r[SP] - 2) : c->r[SP]; cpu_push(c, t); break;
     case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F:
         t = cpu_pop(c); c->r[op & 7] = t; break;
     case 0x60: { /* PUSHA */
@@ -522,8 +572,8 @@ static void step(CPU *c) {
         c->s[CS] = seg; c->ip = off; break;
     }
     case 0x9B: break; /* WAIT */
-    case 0x9C: cpu_push(c, (uint16_t)((c->fl & 0x0FD5) | 0x0002)); break; /* 286 real mode: bits 12-15 clear */
-    case 0x9D: c->fl = (uint16_t)((cpu_pop(c) & 0x0FD5) | 0x0002); break;
+    case 0x9C: cpu_push(c, (uint16_t)((c->fl & 0x0FD5) | (c->model == CPU_8086 ? 0xF002 : 0x0002))); break; /* 286 real mode: bits 12-15 clear; 8086: set */
+    case 0x9D: c->fl = (uint16_t)((cpu_pop(c) & 0x0FD5) | (c->model == CPU_8086 ? 0xF002 : 0x0002)); break;
     case 0x9E: c->fl = (uint16_t)((c->fl & 0xFF00) | ((c->r[AX] >> 8) & 0xD5) | 0x02); break;
     case 0x9F: setr8(c, 4, (uint8_t)((c->fl & 0xD5) | 0x02)); break;
     case 0xA0: { uint16_t o = fetch16(c); setr8(c, 0, rb(c, c->s[seg_ovr >= 0 ? seg_ovr : DS], o)); break; }
@@ -570,7 +620,7 @@ static void step(CPU *c) {
     case 0xCE: if (c->fl & F_OF) cpu_interrupt(c, 4); break;
     case 0xCF:
         c->ip = cpu_pop(c); c->s[CS] = cpu_pop(c);
-        c->fl = (uint16_t)((cpu_pop(c) & 0x0FD5) | 0x0002);
+        c->fl = (uint16_t)((cpu_pop(c) & 0x0FD5) | (c->model == CPU_8086 ? 0xF002 : 0x0002));
         break;
     case 0xD4: { /* AAM */
         uint8_t base = fetch8(c), al = (uint8_t)c->r[AX];
@@ -669,13 +719,13 @@ static void step(CPU *c) {
                 int16_t dv = (int16_t)rm_r16(c, &m);
                 if (!dv || (num == INT32_MIN && dv == -1)) { div_fault(c); break; }
                 int32_t q = num / dv, r = num % dv;
-                if (q > 32767 || q < -32768) { div_fault(c); break; }
+                if (q > 32767 || q < (c->model == CPU_8086 ? -32767 : -32768)) { div_fault(c); break; }
                 c->r[AX] = (uint16_t)q; c->r[DX] = (uint16_t)r;
             } else {
                 int16_t num = (int16_t)c->r[AX]; int8_t dv = (int8_t)rm_r8(c, &m);
                 if (!dv) { div_fault(c); break; }
                 int q = num / dv, r = num % dv;
-                if (q > 127 || q < -128) { div_fault(c); break; }
+                if (q > 127 || q < (c->model == CPU_8086 ? -127 : -128)) { div_fault(c); break; }
                 c->r[AX] = (uint16_t)(((uint8_t)r << 8) | (uint8_t)q);
             }
             break;
@@ -705,7 +755,10 @@ static void step(CPU *c) {
         }
         case 4: c->ip = rm_r16(c, &m); break;
         case 5: c->ip = rw(c, m.seg, m.off); c->s[CS] = rw(c, m.seg, (uint16_t)(m.off + 2)); break;
-        case 6: t = rm_r16(c, &m); cpu_push(c, t); break;
+        case 6: case 7:   /* FF /7: on the 8086 PUSH too */
+            if (m.reg == 7 && c->model != CPU_8086) { unimpl(c, op); break; }
+            t = m.mod == 3 && m.rm == SP && c->model == CPU_8086 ? (uint16_t)(c->r[SP] - 2) : rm_r16(c, &m);
+            cpu_push(c, t); break;
         default: unimpl(c, op); break;
         }
         break;
@@ -731,8 +784,10 @@ int cpu_run(CPU *c, int n) {
         }
         if (c->addr_hook) {
             uint32_t lin = ((uint32_t)c->s[CS] << 4) + c->ip;
-            for (int k = 0; k < 8; k++)
+            int n = c->hook_n ? c->hook_n : 8;
+            for (int k = 0; k < n; k++)
                 if (lin == c->hook_lin[k]) { c->addr_hook(c->host, c, k); break; }
+            if (c->halted) break;   /* the hook makes the program wait here */
         }
         if (c->bp_cs && c->s[CS] == c->bp_cs && (c->bp_map[c->ip >> 3] >> (c->ip & 7) & 1)) c->bp_hook(c->host, c);
         step(c);

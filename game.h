@@ -75,6 +75,10 @@ typedef struct GameInfo {
      * through the wait. 0 = frame_rate holds the frame-present routine in
      * the 3D view (cpu.watch_lin). */
     int frame_by_retrace;
+    /* the processor of the 8086/286 interpreter: CPU_286 (0, the default) or
+     * CPU_8086 for the quirks of an XT's 8088. Games built with CORE_CPU=386
+     * have the 386 (core.sh). */
+    int cpu_model;
     /* 1 = the game calibrates the joystick at start (centre, upper left, lower
      * right, each confirmed with the button) and the core answers that for
      * the player; 2 = the same with the centre once more at the end; 0 = the

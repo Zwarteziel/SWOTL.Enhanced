@@ -928,7 +928,7 @@ static void on_present(void *host, CPU *c) {
     /* the routine has put the frame on the screen at the instruction after
      * its call (near or far, read from the stack): hold the game there, and
      * tell the high-resolution view */
-    uint32_t sp = ((uint32_t)c->s[SS] << 4) + c->r[SP];
+    uint32_t sp = ((uint32_t)c->s[SS] << 4) + CPU_W(c, SP);
     uint16_t ip = m->mem[sp] | m->mem[sp + 1] << 8, cs = m->mem[sp + 2] | m->mem[sp + 3] << 8;
     uint32_t near = ((uint32_t)c->s[CS] << 4) + ip, far = ((uint32_t)cs << 4) + ip;
     /* a direct call must lead here; an indirect one (call [mem]) is taken as is */
@@ -965,14 +965,14 @@ static void pace_hold(Machine *m, CPU *c) {
  * returned to where the game was held. */
 static void pace_wait(Machine *m, double end) {
     CPU *c = &m->cpu;
-    if (!m->pace_lin) { m->pace_lin = ((uint32_t)c->s[CS] << 4) + c->ip; m->pace_sp = c->r[SP]; m->pace_waits++; }
+    if (!m->pace_lin) { m->pace_lin = ((uint32_t)c->s[CS] << 4) + c->ip; m->pace_sp = CPU_W(c, SP); m->pace_waits++; }
     if (m->time_us >= m->pace_until) { m->pace_stall = 0; return; }
     if ((m->pic_irr & (uint8_t)~m->pic_imr) && (c->fl & F_IF)) {
         deliver_irq(m);
         m->slice_t0 = m->time_us; m->slice_ic0 = c->icount; m->in_slice = 1;
         m->slice_deadline = 1e300;
         for (int n = 0; n < 2000000 && !m->exited; n++) {
-            if (((uint32_t)c->s[CS] << 4) + c->ip == m->pace_lin && c->r[SP] == m->pace_sp) break;
+            if (((uint32_t)c->s[CS] << 4) + c->ip == m->pace_lin && CPU_W(c, SP) == m->pace_sp) break;
             if (c->halted) break;
             deliver_irq(m);
             cpu_run(c, 1);
@@ -1143,6 +1143,9 @@ Machine *machine_create(const char *gamedir, const char *exe, const char *args) 
     m->cpu.vga_rd = vga_rd;
     m->cpu.vga_wr = vga_wr;
     cpu_reset(&m->cpu);
+#ifndef CORE_CPU386
+    m->cpu.model = GAME.cpu_model;
+#endif
     m->cpu.watch_hook = on_present;
     m->cpu.bp_hook = on_breakpoint;
     m->cpu.ret_hook = on_present_done;
