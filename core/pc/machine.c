@@ -652,6 +652,7 @@ static const uint8_t font8x8[256][8] = {
 };
 
 int machine_render(Machine *m, uint32_t *rgba, int *w, int *h) {
+    if (GAME.overlay && GAME.overlay(m, rgba, w, h)) return 1;
     if (m->vmode == 0x13) {
         *w = 320; *h = 200;
         if (!m->planar) {
@@ -702,9 +703,17 @@ int machine_render(Machine *m, uint32_t *rgba, int *w, int *h) {
                 uint32_t off = (start + y * stride + (x >> 3)) & 0xFFFF;
                 int bit = 7 - (x & 7), ci = 0;
                 for (int p = 0; p < 4; p++) ci |= ((m->vram[p * 65536 + off] >> bit) & 1) << p;
-                uint8_t dacidx = m->attr[ci & 15] & 0x3F;
-                rgba[y * W + x] = m->palette_rgba[dacidx];
+                if (GAME.palette) rgba[y * W + x] = (uint32_t)ci;   /* colour numbers first */
+                else rgba[y * W + x] = m->palette_rgba[m->attr[ci & 15] & 0x3F];
             }
+        if (GAME.palette) {
+            /* the game profile sees the colour numbers (to recognise the
+             * screen) and may change the 16 colours before they are applied */
+            uint32_t pal[16];
+            for (int i = 0; i < 16; i++) pal[i] = m->palette_rgba[m->attr[i] & 0x3F];
+            GAME.palette(m, pal, rgba, W, H);
+            for (int i = 0; i < W * H; i++) rgba[i] = pal[rgba[i] & 15];
+        }
         if (m->post_fx && GAME.post_render && machine_in_3d(m)) GAME.post_render(m, rgba, *w, *h);
         return 1;
     }

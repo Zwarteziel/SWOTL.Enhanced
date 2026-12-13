@@ -37,6 +37,7 @@ typedef struct Config {
     int hires;           /* experimental high-resolution 3D view: 0 off, 2..4 = factor */
     char pad[32][32];    /* gamepad button mapping strings, by SDL_GamepadButton */
     char pad_lt[32], pad_rt[32];
+    char pad_layer[32][32]; /* buttons while a 'layer' button is held ([gamepad_layer]) */
     int rstick_views;
     int diag_keys;       /* Ctrl+F2, Ctrl+F3 and Ctrl+F5 (for testing) */
     /* flight stick: any joystick that is not a gamepad */

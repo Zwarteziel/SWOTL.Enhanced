@@ -15,6 +15,15 @@
 #include "../pc/machine.h"
 #include "../pc/hle.h"
 #include "../game.h"
+#include "../host/host.h"
+
+/* the frontend's services for game code (host.h): nothing to show here */
+static Config host_cfg;
+void host_status(const char *msg) { fprintf(stderr, "[status] %s\n", msg); }
+void host_ini_set(const char *section, const char *key, const char *value) { (void)section; (void)key; (void)value; }
+void host_send_key(int xt, int down) { (void)xt; (void)down; }
+Config *host_config(void) { return &host_cfg; }
+void host_title(void) {}
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>

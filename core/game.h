@@ -94,11 +94,36 @@ typedef struct GameInfo {
     /* a short note for the status line when a key is pressed (once), or NULL */
     const char *(*key_note)(const Config *c, int scancode, int in_3d);
 
+    /* frontend hooks (see host/host.h for what game code may call):
+     * key: every key event before the core handles it (sdl = SDL_Scancode,
+     *   mods = SDL_Keymod); return 1 when the game profile used it.
+     * pad: every gamepad button (SDL_GamepadButton) before the core's
+     *   mapping; return 1 when used.
+     * paused: 1 = do not run the emulation now (e.g. a screen of the game
+     *   profile's own is open); the picture still updates.
+     * frame: once per frame of the main loop, after the emulation ran.
+     * title: extra text for the title bar (written into buf, "" = none). */
+    int (*key)(struct Machine *m, int sdl, int down, int repeat, int mods);
+    int (*pad)(struct Machine *m, int button, int down);
+    int (*paused)(struct Machine *m);
+    void (*frame)(struct Machine *m);
+    void (*title)(struct Machine *m, char *buf, size_t n);
+    /* a picture of the game profile's own instead of the game's (e.g. a
+     * journal): called first in every machine_render; return 1 with rgba,
+     * w and h filled in to show it. NULL = none. */
+    int (*overlay)(struct Machine *m, uint32_t *rgba, int *w, int *h);
+
     /* machine hooks */
     void (*scan)(struct Machine *m);    /* about once per emulated second */
     /* touches up the finished picture of the 3D view (0xAABBGGRR pixels),
      * when Machine.post_fx is on (ini sky_bands=1); NULL = none */
     void (*post_render)(struct Machine *m, uint32_t *rgba, int w, int h);
+    /* the 16-colour modes (EGA 0Dh/0Eh/10h, VGA 12h): called for every frame
+     * shown with the colour number (0-15) of every pixel in ci, and the 16
+     * colours (0xAABBGGRR) the game set in pal, which the profile may change
+     * before they are applied (colours per area or screen, a flash of
+     * lightning); it may also recognise the screen from ci. NULL = none. */
+    void (*palette)(struct Machine *m, uint32_t pal[16], const uint32_t *ci, int w, int h);
     const char *post_help;   /* ini comment for sky_bands= */
     /* called when the game starts putting a finished frame on the screen
      * (the frame-present routine): to note state that belongs to that
