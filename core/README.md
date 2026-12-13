@@ -24,7 +24,7 @@ The core grew out of the [Lucasfilm WW2 Air Combat core](https://github.com/Zwar
   - `config.h`: the settings from the ini file.
 - `pc/`: the emulated PC.
   - `cpu.c`: 8086/80186/80286 real-mode interpreter.
-  - `machine.c`: timing per instruction, PIC, PIT, keyboard with typematic repeat, CGA/EGA/VGA (planar and mode 13h), OPL2 (Nuked-OPL3), joystick port, mouse.
+  - `machine.c`: timing per instruction, PIC, PIT, keyboard with typematic repeat, CGA (mode 4/5), EGA and VGA (planar and mode 13h), OPL2 (Nuked-OPL3), joystick port, mouse. The vertical retrace can run at a game's frame rate (`GameInfo.frame_by_retrace`), with the CPU sleeping through the wait.
   - `hle.c`: BIOS and DOS services implemented on the host; all time the program sees comes from one emulated clock (its local time worked out once per emulated second).
 - `game.h`: the game profile (see below).
 - `core.sh`: the core's source files and include paths, for a game's `build.sh`.
@@ -37,6 +37,8 @@ Still to come, as the other games move to the core: a second processor (80386 re
 ## The game profile
 
 A game repository defines one `GameInfo` called `GAME` (see `game.h`): the name, the game's program, its command line, the game-specific lines of the ini file, keys typed at start-up (for example the answer to a graphics menu), whether the game looks best on an EGA or a VGA monitor, and optional hooks into the machine. A game repository also has `src/version.h` (`APP_VERSION`, `APP_VERSION_NUM`).
+
+Besides the hooks of the 3D games (frame routine, high-resolution view, throttle) a profile can use: address hooks (`addr_hook`, called before an instruction at a given address), a sound tick per millisecond and OPL access (`audio_tick`, `machine_opl_write`), its own way of playing the PC speaker on the AdLib (`speaker_to_opl`), events after DOS/BIOS calls and file access (`int_event`, `file_event`), and a sound source in the audio thread (`audio`).
 
 The rule: a game never changes anything in `core/`. When a game needs something the core does not offer, the core gets a new hook, for all games.
 

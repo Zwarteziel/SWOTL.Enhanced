@@ -71,6 +71,18 @@ typedef struct Machine {
     /* mouse */
     int mouse_present;
     int mouse_x, mouse_y, mouse_buttons, mouse_shown;
+    /* mouse_click_once: a press is shown to the game until it has acted on
+     * it (for games whose menus act on every frame a button is down);
+     * mouse_keep_on_reset: a driver reset does not centre the pointer (for
+     * games that reset the driver after every menu choice). Both 0 = as a
+     * real driver. */
+    int mouse_click_once, mouse_keep_on_reset, mouse_reset_done;
+    int mouse_phys;            /* buttons really held */
+    int mouse_shown_btn;       /* buttons the game may see (mouse_click_once) */
+    int mouse_seen[3];
+    uint64_t mouse_seen_ic[3], mouse_seen_frame[3], mouse_seen_dos[3];
+    uint64_t dos_calls;        /* INT 21h calls other than the time and date */
+    uint8_t cga_mode, cga_color; /* CGA mode and colour select registers (3D8h, 3D9h) */
     int mouse_minx, mouse_maxx, mouse_miny, mouse_maxy;
     int mouse_press_cnt[3], mouse_rel_cnt[3];
     int mouse_press_x[3], mouse_press_y[3], mouse_rel_x[3], mouse_rel_y[3];
@@ -102,6 +114,8 @@ typedef struct Machine {
     uint32_t audio_wpos, audio_rpos;
     double audio_rate;
     double audio_gen_pos;    /* samples generated (fractional bookkeeping) */
+    double tick_next;        /* audio_gen_pos of the next GameInfo.audio_tick */
+    int in_tick;             /* inside audio_tick: OPL writes need no sync */
     /* PC speaker */
     int spk_on;
     /* Tandy/PCjr sound chip (SN76496 at port C0h), sounded in speaker mode 2 */
@@ -135,6 +149,17 @@ typedef struct Machine {
     uint64_t int_count[256];
     uint64_t lost_ticks, ticks_raised;
     uint64_t stat_3da, stat_dac;
+    /* vertical retrace: at retrace_hz (0 = the monitor's 70 Hz). Games that
+     * wait for it once per frame then run at that frame rate
+     * (GameInfo.frame_by_retrace). With retrace_idle the CPU sleeps through a
+     * tight loop that waits for the retrace instead of running every turn. */
+    double retrace_hz;
+    int retrace_idle;
+    uint64_t retrace_count;   /* retraces seen by the game */
+    int saw_retrace, poll_3da_run;
+    uint64_t last_3da_ic;
+    double idle_until;
+    uint64_t idle_skipped_us;
     double sig_scan_us;      /* last call of GAME.scan */
     uint64_t frames_seen; double last_frame_us;
     uint16_t thr_cs, thr_ds; double thr_scan_us; /* for GAME.throttle: where the game keeps its throttles */
@@ -169,6 +194,7 @@ void machine_queue_keys(Machine *m, const uint8_t *codes, double delay_ms);
 void machine_mouse_move(Machine *m, int dx, int dy);
 void machine_mouse_abs(Machine *m, double fx, double fy); /* 0..1 */
 void machine_mouse_buttons(Machine *m, int buttons);
+int machine_mouse_visible(Machine *m);   /* the buttons as the game sees them */
 void machine_joystick(Machine *m, float x, float y, float x2, float y2, int buttons);
 
 /* render current display into 640x400 or 320x200 RGBA; returns 1 if valid */
@@ -197,6 +223,11 @@ int machine_in_3d(Machine *m);
 int machine_throttle(Machine *m);
 /* frames per second in the 3D view, 0 = off (the CPU speed sets the pace) */
 void machine_set_frame_rate(Machine *m, double fps);
+/* the vertical retrace at hz (0 = 70 Hz); idle = sleep through retrace waits */
+void machine_set_retrace(Machine *m, double hz, int idle);
+/* write an OPL register (0x000-0x1FF; 0x100+ = the OPL3's second bank) from
+ * game code: the sound so far is made first, so the change starts now */
+void machine_opl_write(Machine *m, int reg, uint8_t v);
 
 /* 1 when the game profile has a high-resolution 3D view (GAME.view) */
 int machine_has_hires(void);

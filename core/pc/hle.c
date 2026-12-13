@@ -3,6 +3,7 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "hle.h"
+#include "game.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -417,7 +418,10 @@ static void int10(Machine *m) {
         wr8(m, 0x40, 0x50, (uint8_t)col);
         break;
     }
-    case 0x0B: break;
+    case 0x0B:   /* CGA palette: BH = 0 background/border, 1 palette */
+        if (BHr == 0) m->cga_color = (uint8_t)((m->cga_color & 0xE0) | (BLr & 0x1F));
+        else m->cga_color = (uint8_t)((m->cga_color & 0xDF) | ((BLr & 1) << 5));
+        break;
     case 0x0C:
         if (m->vmode == 0x13 && !m->planar && R(CX) < 320 && R(DX) < 200) m->mem[0xA0000 + R(DX) * 320 + R(CX)] = AL;
         break;
@@ -516,11 +520,15 @@ static void int33(Machine *m) {
     case 0x00: case 0x21:
         R(AX) = 0xFFFF; R(BX) = 2;
         m->mouse_shown = 0; m->mouse_minx = 0; m->mouse_maxx = 639; m->mouse_miny = 0; m->mouse_maxy = 199;
-        m->mouse_x = 320; m->mouse_y = 100;
+        /* a real driver centres the pointer on every reset; mouse_keep_on_reset
+         * keeps it where it is after the first (for games that reset the
+         * driver after every menu choice) */
+        if (!m->mouse_reset_done || !m->mouse_keep_on_reset) { m->mouse_x = 320; m->mouse_y = 100; }
+        m->mouse_reset_done = 1;
         break;
     case 0x01: m->mouse_shown++; if (m->mouse_shown > 1) m->mouse_shown = 1; break;
     case 0x02: m->mouse_shown--; break;
-    case 0x03: R(BX) = (uint16_t)m->mouse_buttons; R(CX) = (uint16_t)m->mouse_x; R(DX) = (uint16_t)m->mouse_y; break;
+    case 0x03: R(BX) = (uint16_t)machine_mouse_visible(m); R(CX) = (uint16_t)m->mouse_x; R(DX) = (uint16_t)m->mouse_y; break;
     case 0x04: m->mouse_x = (int16_t)R(CX); m->mouse_y = (int16_t)R(DX); break;
     case 0x05: { int b = R(BX) & 3; R(AX) = (uint16_t)m->mouse_buttons; R(BX) = (uint16_t)m->mouse_press_cnt[b]; R(CX) = (uint16_t)m->mouse_press_x[b]; R(DX) = (uint16_t)m->mouse_press_y[b]; m->mouse_press_cnt[b] = 0; break; }
     case 0x06: { int b = R(BX) & 3; R(AX) = (uint16_t)m->mouse_buttons; R(BX) = (uint16_t)m->mouse_rel_cnt[b]; R(CX) = (uint16_t)m->mouse_rel_x[b]; R(DX) = (uint16_t)m->mouse_rel_y[b]; m->mouse_rel_cnt[b] = 0; break; }
@@ -604,6 +612,7 @@ static int dos_getch(Machine *m) {
 static void int21(Machine *m) {
     CPU *c = &m->cpu;
     uint8_t ah = AHr;
+    if (ah != 0x2C && ah != 0x2A && ah != 0x0B && ah != 0x06) m->dos_calls++;
     char path[260], host[1400];
     int exists;
     set_cf(m, 0);
@@ -724,6 +733,7 @@ static void int21(Machine *m) {
         snprintf(m->filenames[h], sizeof m->filenames[h], "%s", path);
         machine_logf(m, 1, "%s '%s' -> handle %d\n", ah == 0x3D ? "open" : "create", path, h);
         R(AX) = (uint16_t)h;
+        if (GAME.file_event) GAME.file_event(m, ah == 0x3D ? FILE_OPENED : FILE_CREATED, path, 0, 0);
         break;
     }
     case 0x3E: {
@@ -743,6 +753,7 @@ static void int21(Machine *m) {
         for (size_t i = 0; i < got; i++) wr8(m, c->s[DS], (uint16_t)(R(DX) + i), buf[i]);
         machine_logf(m, 2, "read h%d %u -> %u\n", h, n, (unsigned)got);
         R(AX) = (uint16_t)got;
+        if (GAME.file_event) GAME.file_event(m, FILE_READ, m->filenames[h], n, (unsigned)got);
         break;
     }
     case 0x40: {
@@ -770,6 +781,7 @@ static void int21(Machine *m) {
         size_t put = fwrite(buf, 1, n, m->files[h]);
         fflush(m->files[h]);
         R(AX) = (uint16_t)put;
+        if (GAME.file_event) GAME.file_event(m, FILE_WRITTEN, m->filenames[h], n, (unsigned)put);
         break;
     }
     case 0x41: {
@@ -959,6 +971,7 @@ static void int1a(Machine *m) {
 static void hle_dispatch(void *host, CPU *c, uint8_t num) {
     Machine *m = host;
     m->int_count[num]++;
+    uint16_t ax = R(AX);
     switch (num) {
     case 0x08: { /* BIOS timer tick */
         uint32_t t = (uint32_t)rd16(m, 0x40, 0x6C) | ((uint32_t)rd16(m, 0x40, 0x6E) << 16);
@@ -988,7 +1001,7 @@ static void hle_dispatch(void *host, CPU *c, uint8_t num) {
     default:
         machine_logf(m, 1, "unhandled int %02X AX=%04X\n", num, R(AX));
         break;
-    }
+    }    if (GAME.int_event && (num == 0x10 || num == 0x21 || num == 0x33)) GAME.int_event(m, num, ax);
 }
 
 /* ----------------------------------------------------------- init/load */

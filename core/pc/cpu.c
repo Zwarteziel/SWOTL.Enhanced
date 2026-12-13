@@ -729,6 +729,11 @@ int cpu_run(CPU *c, int n) {
                 if (c->watch_hook) c->watch_hook(c->host, c);
             }
         }
+        if (c->addr_hook) {
+            uint32_t lin = ((uint32_t)c->s[CS] << 4) + c->ip;
+            for (int k = 0; k < 8; k++)
+                if (lin == c->hook_lin[k]) { c->addr_hook(c->host, c, k); break; }
+        }
         if (c->bp_cs && c->s[CS] == c->bp_cs && (c->bp_map[c->ip >> 3] >> (c->ip & 7) & 1)) c->bp_hook(c->host, c);
         step(c);
         c->icount++;

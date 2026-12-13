@@ -93,7 +93,8 @@ int main(int argc, char **argv) {
     if (getenv("LWAC_SPEAKER") && !strcmp(getenv("LWAC_SPEAKER"), "adlib")) machine_set_speaker_mode(m, 1);
     if (getenv("LWAC_SPEAKER") && !strcmp(getenv("LWAC_SPEAKER"), "tandy")) machine_set_speaker_mode(m, 2);
     if (getenv("LWAC_SKY")) m->post_fx = atoi(getenv("LWAC_SKY"));
-    if (getenv("LWAC_FPS")) machine_set_frame_rate(m, atof(getenv("LWAC_FPS")));
+    if (GAME.frame_by_retrace && GAME.default_fps > 0) machine_set_retrace(m, GAME.default_fps, 1);
+    if (getenv("LWAC_FPS")) { if (GAME.frame_by_retrace) machine_set_retrace(m, atof(getenv("LWAC_FPS")), 1); else machine_set_frame_rate(m, atof(getenv("LWAC_FPS"))); }
     Ev ev[512]; int nev = 0;
     FILE *sf = fopen(argv[3], "r");
     char line[256];

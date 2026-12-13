@@ -51,6 +51,12 @@ struct CPU {
     uint32_t watch_lin;         /* linear address to count executions of */
     uint64_t watch_hits;
     void (*watch_hook)(void *host, CPU *c); /* called before that instruction */
+    /* address hooks: addr_hook(host, c, k) is called before the instruction
+     * at linear address hook_lin[k] (0 = unused); it may change registers
+     * and ip, and the CPU then goes on from there. Checked only while
+     * addr_hook is set (GameInfo.addr_hook). */
+    uint32_t hook_lin[8];
+    void (*addr_hook)(void *host, CPU *c, int k);
     /* one-shot: ret_hook is called when execution reaches linear address
      * ret_lin with SP == ret_sp (the return from a call); 0 = off */
     uint32_t ret_lin; uint16_t ret_sp;

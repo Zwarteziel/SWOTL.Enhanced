@@ -60,6 +60,12 @@ typedef struct GameInfo {
      * game that runs per frame keeps its speed when the screen gets busy;
      * 0 = off */
     double default_fps;
+    /* 1 = the game waits for the vertical retrace once per frame (as many
+     * action games do): frame_rate then sets the emulated monitor's refresh
+     * rate instead of holding the frame-present routine, and the CPU sleeps
+     * through the wait. 0 = frame_rate holds the frame-present routine in
+     * the 3D view (cpu.watch_lin). */
+    int frame_by_retrace;
     /* 1 = the game calibrates the joystick at start (centre, upper left, lower
      * right, each confirmed with the button) and the core answers that for
      * the player; 2 = the same with the centre once more at the end; 0 = the
@@ -99,6 +105,25 @@ typedef struct GameInfo {
      * frame, e.g. for post_render; NULL = none */
     void (*frame_shown)(struct Machine *m);
     int (*throttle)(struct Machine *m); /* player's throttle 0-255 as the game holds it, or -1 */
+    /* called before the instruction at machine.cpu.hook_lin[k], which the
+     * profile sets (e.g. from scan once it found the routine); it may change
+     * registers and ip. NULL = no address hooks (no cost). */
+    void (*addr_hook)(struct Machine *m, int k);
+    /* sound: audio_tick runs once per millisecond of generated sound, in
+     * step with it (e.g. sound effects made of FM notes, written with
+     * machine_opl_write); speaker_to_opl replaces the core's way of playing
+     * the PC speaker on the AdLib (speaker=adlib): called when the game
+     * changes the speaker (pit = 1: the timer 2 pitch, 0: the gate).
+     * NULL = none / the core's own. */
+    void (*audio_tick)(struct Machine *m);
+    /* DOS and BIOS: int_event runs after the core served INT 10h, 21h or
+     * 33h (ax = AX as the game called it; the game's registers are in
+     * machine.cpu); file_event runs after a file was opened, created, read
+     * or written (path as the game gave it; requested and done in bytes
+     * for reads and writes). NULL = none. */
+    void (*int_event)(struct Machine *m, int intno, uint16_t ax);
+    void (*file_event)(struct Machine *m, int kind, const char *path, unsigned requested, unsigned done);
+    void (*speaker_to_opl)(struct Machine *m, int pit);
     const GameView *view;               /* NULL: no high-resolution 3D view */
     /* a sound source of the game's own (music, effects) on a stream of its
      * own, filled by SDL's audio thread as the sound card asks for more, so
@@ -106,6 +131,9 @@ typedef struct GameInfo {
     const struct GameAudio *audio;
     const char *view_help;              /* ini comment lines for hires= (with "; ") */
 } GameInfo;
+
+/* GameInfo.file_event kinds */
+enum { FILE_OPENED = 1, FILE_CREATED, FILE_READ, FILE_WRITTEN };
 
 /* A game's own sound source (GameInfo.audio). create runs once at start-up;
  * update runs in the main thread after every machine_run (to pass on what
