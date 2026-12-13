@@ -27,6 +27,8 @@ static char INI_NAME[64];   /* "<short>-enhanced.ini" */
 static const char *pad_names[] = {
     "a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick",
     "lb", "rb", "dpad_up", "dpad_down", "dpad_left", "dpad_right", NULL};
+/* PAD_ACTION: the triggers are buttons 'lt' and 'rt' too, at these numbers */
+enum { PB_LT = 26, PB_RT = 27 };
 
 static void config_defaults(Config *cfg) {
     memset(cfg, 0, sizeof *cfg);
@@ -76,6 +78,7 @@ static void config_defaults(Config *cfg) {
     cfg->frame_rate = GAME.default_fps;
     cfg->frame_pacing = 1;
     cfg->sky_bands = 1;
+    cfg->pointer_speed = 1.0f;
     if (GAME.defaults) GAME.defaults(cfg);
 }
 
@@ -115,18 +118,28 @@ static void config_write(const char *path, const Config *c) {
         "[game]\n"
         "; Folder with the original %s files. Empty = the folder this program is in.\n"
         "gamedir=%s\n"
+        "%s",
+        APP_NAME, GAME.original, c->gamedir, GAME.mips_help ? "" :
         "; Emulated CPU speed in million instructions per second (Ctrl+F11 / Ctrl+F12\n"
         "; adjust it and save it here). About 3 is a fast 286 AT (DOSBox's default\n"
         "; of 3000 cycles), 20 a fast 486. The speed is lowered automatically when\n"
-        "; your PC cannot keep up.\n",
-        APP_NAME, GAME.original, c->gamedir);
-    if (GAME.default_mips > 0)
+        "; your PC cannot keep up.\n");
+    if (GAME.mips_help) fputs(GAME.mips_help, f);
+    else if (GAME.default_mips > 0)
         fprintf(f, "; This game runs per frame: a faster CPU makes the whole game faster, not\n"
                    "; only smoother. Default for this game: %g\n", GAME.default_mips);
     else
         fprintf(f, "; Higher gives a smoother 3D view.\n");
     fprintf(f, "mips=%g\n", c->mips);
-    if (GAME.default_fps > 0)
+    if (GAME.default_fps > 0 && GAME.fps_help)
+        fprintf(f, "%sframe_rate=%g\n"
+                   "; Fit the frame rate to the monitor, so that every frame stays on the\n"
+                   "; screen equally long and the picture moves evenly: the nearest rate that\n"
+                   "; divides the refresh rate (144 Hz: 28.8 fps, 60 or 120 Hz: 30, 165 Hz:\n"
+                   "; 27.5). When no such rate lies within 12%% of frame_rate, frame_rate is\n"
+                   "; kept. on or off (off: exactly frame_rate)\n"
+                   "frame_pacing=%s\n", GAME.fps_help, c->frame_rate, c->frame_pacing ? "on" : "off");
+    else if (GAME.default_fps > 0)
         fprintf(f, "; Frames per second held in the flight view (Ctrl+F11 / Ctrl+F12 adjust it\n"
                    "; and save it here). The game slows down when many planes and bullets are\n"
                    "; on screen; with a frame rate set, the CPU then runs up to 3x faster and\n"
@@ -140,7 +153,21 @@ static void config_write(const char *path, const Config *c) {
                    "; monitor), frame_rate is kept. on or off (off: exactly frame_rate)\n"
                    "frame_pacing=%s\n", GAME.default_fps, c->frame_rate, c->frame_pacing ? "on" : "off");
     if (GAME.ini_write) GAME.ini_write(f, c);
-    fprintf(f,
+    if (GAME.pad_style == PAD_ACTION) {
+        fprintf(f, "%s"
+            "sound=%s\n"
+            "; Volume 0-100\n"
+            "volume=%d\n"
+            "; Key repeat while a key is held. 30 per second after 250 ms is the fast\n"
+            "; typematic setting of most 386/486 BIOSes; 10.9 and 500 the slow default.\n"
+            "key_repeat_rate=%g\n"
+            "key_repeat_delay=%g\n"
+            "; Expert: pass your own command line to the game instead (e.g. %s)\n"
+            "args=%s\n\n",
+            GAME.sound_help ? GAME.sound_help : "; Sound: 1 (or adlib) = AdLib, speaker = PC speaker, 0 = off\n",
+            c->sound == 2 ? "sb" : c->sound == 3 ? "speaker" : (c->sound ? "adlib" : "off"), c->volume,
+            c->key_rate, c->key_delay, GAME.args_example ? GAME.args_example : "", c->args);
+    } else fprintf(f,
         "; Joystick: auto (on when a gamepad or joystick is connected at start, or\n"
         "; with keyboard_flight=stick), on, off\n"
         "joystick=%s\n"
@@ -176,6 +203,10 @@ static void config_write(const char *path, const Config *c) {
         c->sound == 2 ? "sb" : c->sound == 3 ? "speaker" : (c->sound ? "1" : "0"), c->speaker == 2 ? "tandy" : (c->speaker ? "adlib" : "pc"), c->volume,
         c->kb_flight ? "stick" : "classic", c->kb_ramp, c->kb_return,
         c->key_rate, c->key_delay, c->diag_keys, GAME.args_example ? GAME.args_example : "", c->args);
+    char wp[16], ms[160] = "";
+    if (c->white_point > 0) snprintf(wp, sizeof wp, "%d", c->white_point); else snprintf(wp, sizeof wp, "auto");
+    if (!GAME.mouse_absolute)
+        snprintf(ms, sizeof ms, "; mouse speed multiplier (the mouse is captured when you click in the window)\nmouse_speed=%g\n", c->mouse_speed);
     fprintf(f,
         "[display]\n"
         "; Start in full screen: 0 or 1 (Alt+Enter or F11 switches)\n"
@@ -191,8 +222,12 @@ static void config_write(const char *path, const Config *c) {
         "shader=%s\n"
         "; monitor for the CRT shader: ega = an EGA monitor (one picture line per\n"
         "; scanline, EGA colours), vga = a VGA monitor (double scan), auto = as the\n"
-        "; game was mostly played (%s). Ctrl+F1 switches.\n"
+        "; game was %s. Ctrl+F1 switches.\n"
         "monitor=%s\n"
+        "; colour of white with the CRT shader, in kelvin: auto = as the monitor\n"
+        "; (VGA 7800, EGA 9300: slightly blue, as on a monitor of the time), or a\n"
+        "; number such as 6500 for neutral colours (as without the shader)\n"
+        "white_point=%s\n"
         "; renderer: opengl (needed for the shader) or sdl (Direct3D on Windows, no shader)\n"
         "renderer=%s\n"
         "; scale (without CRT shader): sharp (crisp pixels, smooth edges), nearest\n"
@@ -202,19 +237,53 @@ static void config_write(const char *path, const Config *c) {
         "aspect=%d\n"
         "; integer (without CRT shader): 1 = only whole-number scale factors\n"
         "integer=%d\n"
-        "; mouse speed multiplier (the mouse is captured when you click in the window)\n"
-        "mouse_speed=%g\n"
+        "%s"
         "; show speed, frame rate and CPU speed in the picture (Ctrl+F9 toggles);\n"
         "; they are always in the title bar\n"
         "show_fps=%d\n",
         c->fullscreen, c->width, c->height, shader_to_str(c->shader),
-        GAME.ega_monitor ? "ega" : "vga", c->monitor < 0 ? "auto" : (c->monitor ? "ega" : "vga"),
+        GAME.monitor_ega ? "shown with: a VGA monitor once it uses VGA colours" : GAME.ega_monitor ? "mostly played (ega)" : "mostly played (vga)",
+        c->monitor < 0 ? "auto" : (c->monitor ? "ega" : "vga"), wp,
         c->renderer_sdl ? "sdl" : "opengl",
         c->scale_mode == 0 ? "nearest" : (c->scale_mode == 1 ? "linear" : "sharp"),
-        c->aspect, c->integer_only, c->mouse_speed, c->show_fps);
+        c->aspect, c->integer_only, ms, c->show_fps);
     if (GAME.view) fprintf(f, "%shires=%d\n", GAME.view_help ? GAME.view_help : "", c->hires);
     if (GAME.post_render) fprintf(f, "%ssky_bands=%d\n", GAME.post_help ? GAME.post_help : "", c->sky_bands);
     fprintf(f, "\n");
+    if (GAME.pad_style == PAD_ACTION) {
+        /* games played on the keyboard: buttons are keys, the triggers too */
+        static const int ord[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
+            SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PB_LT, PB_RT,
+            SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+            SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT};
+        fprintf(f, "[gamepad]\n"
+            "; The left stick works as the arrow keys%s; the right stick moves the mouse pointer.\n"
+            "; Values: a key (A-Z, 0-9, F1-F12, UP, DOWN, LEFT, RIGHT, PGUP, PGDN, HOME,\n"
+            "; END, ENTER, SPACE, ESC, TAB, BACKSPACE, or CTRL, ALT or SHIFT on its own,\n"
+            "; held with what the stick does), optionally with CTRL+, ALT+ or SHIFT+ in front; 'click' (left mouse button at the pointer), 'rclick'\n"
+            "; (right mouse button), 'layer' (hold for the second layer of buttons, see\n"
+            "; [gamepad_layer]) or 'none'.\n%s", GAME.stick_pointer ? " (on screens with a\n; pointer it moves the pointer)" : "", GAME.pad_help ? GAME.pad_help : "");
+        for (size_t i = 0; i < sizeof ord / sizeof ord[0]; i++) {
+            int b = ord[i];
+            const char *v = b == PB_LT ? c->pad_lt : b == PB_RT ? c->pad_rt : c->pad[b];
+            fprintf(f, "%s=%s\n", b == PB_LT ? "lt" : b == PB_RT ? "rt" : pad_names[b], v[0] ? v : "none");
+        }
+        fprintf(f, "; dead zone of the sticks, 0.1 - 0.8\n"
+                   "deadzone=%g\n"
+                   "; speed of the mouse pointer on the right stick\n"
+                   "pointer_speed=%g\n\n"
+                   "[gamepad_layer]\n"
+                   "; Buttons while the 'layer' button is held.%s\n", c->deadzone, c->pointer_speed,
+                   GAME.pad_layer_help ? GAME.pad_layer_help : "");
+        for (size_t i = 0; i < sizeof ord / sizeof ord[0]; i++) {
+            int b = ord[i];
+            const char *main_v = b == PB_LT ? c->pad_lt : b == PB_RT ? c->pad_rt : c->pad[b];
+            if (!SDL_strcasecmp(main_v, "layer")) continue;
+            fprintf(f, "%s=%s\n", b == PB_LT ? "lt" : b == PB_RT ? "rt" : pad_names[b], c->pad_layer[b][0] ? c->pad_layer[b] : "none");
+        }
+        fclose(f);
+        return;
+    }
     fprintf(f,
         "[gamepad]\n"
         "; Left stick = joystick. Right stick = look around (the views on the keypad or number keys).\n"
@@ -302,14 +371,17 @@ static void config_load(Config *cfg, const char *path) {
         *eq = 0;
         char *k = trim(s), *v = trim(eq + 1);
         for (char *p = k; *p; p++) *p = (char)tolower((unsigned char)*p);
-        if (!strcmp(section, "game")) {
+        /* a section of an older ini file of the game ([sound], [controls]):
+         * its keys as those of [game] */
+        int other = strcmp(section, "display") && strcmp(section, "gamepad") && strcmp(section, "gamepad_layer") && strcmp(section, "joystick");
+        if (other) {
             if (!strcmp(k, "gamedir")) snprintf(cfg->gamedir, sizeof cfg->gamedir, "%s", v);
             else if (!strcmp(k, "frame_pacing")) cfg->frame_pacing = !strcmp(v, "on") || !strcmp(v, "1");
             else if (!strcmp(k, "frame_rate")) { cfg->frame_rate = atof(v); if (cfg->frame_rate < 0) cfg->frame_rate = 0; if (cfg->frame_rate > 200) cfg->frame_rate = 200; }
             else if (!strcmp(k, "mips")) { cfg->mips = atof(v); if (cfg->mips < 0.5) cfg->mips = 0.5; if (cfg->mips > 400) cfg->mips = 400; }
             else if (GAME.ini_read && GAME.ini_read(cfg, k, v)) { /* game-specific */ }
             else if (!strcmp(k, "joystick")) cfg->joystick = !strcmp(v, "on") || !strcmp(v, "1") ? 1 : (!strcmp(v, "off") || !strcmp(v, "0") ? 0 : -1);
-            else if (!strcmp(k, "sound")) cfg->sound = !SDL_strcasecmp(v, "sb") || !SDL_strcasecmp(v, "soundblaster") ? 2 : !SDL_strcasecmp(v, "adlib") ? 1 : !SDL_strcasecmp(v, "speaker") || !SDL_strcasecmp(v, "pc") ? 3 : !SDL_strcasecmp(v, "off") ? 0 : atoi(v);
+            else if (!strcmp(k, "sound")) cfg->sound = !SDL_strcasecmp(v, "sb") || !SDL_strcasecmp(v, "soundblaster") ? 2 : !SDL_strcasecmp(v, "adlib") ? 1 : !SDL_strcasecmp(v, "speaker") || !SDL_strcasecmp(v, "pc") || !SDL_strcasecmp(v, "pcspeaker") ? 3 : !SDL_strcasecmp(v, "off") ? 0 : atoi(v);
             else if (!strcmp(k, "volume")) cfg->volume = atoi(v);
             else if (!strcmp(k, "speaker")) cfg->speaker = !SDL_strcasecmp(v, "tandy") ? 2 : (!SDL_strcasecmp(v, "adlib") || !SDL_strcasecmp(v, "fm") ? 1 : 0);
             else if (!strcmp(k, "args")) snprintf(cfg->args, sizeof cfg->args, "%s", v);
@@ -333,8 +405,12 @@ static void config_load(Config *cfg, const char *path) {
             else if (!strcmp(k, "monitor")) cfg->monitor = !SDL_strcasecmp(v, "ega") ? 1 : (!SDL_strcasecmp(v, "vga") ? 0 : -1);
             else if (!strcmp(k, "renderer")) cfg->renderer_sdl = !SDL_strcasecmp(v, "sdl");
             else if (!strcmp(k, "hires")) { int n = atoi(v); cfg->hires = n <= 0 ? 0 : (n == 1 ? 4 : (n > 4 ? 4 : n)); }
+            else if (!strcmp(k, "white_point")) { cfg->white_point = SDL_strcasecmp(v, "auto") ? atoi(v) : 0; if (cfg->white_point < 0) cfg->white_point = 0; if (cfg->white_point > 20000) cfg->white_point = 20000; }
+            else if (GAME.ini_read) GAME.ini_read(cfg, k, v);
         } else if (!strcmp(section, "gamepad_layer")) {
-            for (int i = 0; pad_names[i]; i++) if (!strcmp(k, pad_names[i])) snprintf(cfg->pad_layer[i], sizeof cfg->pad_layer[i], "%s", v);
+            if (!strcmp(k, "lt")) snprintf(cfg->pad_layer[PB_LT], sizeof cfg->pad_layer[PB_LT], "%s", v);
+            else if (!strcmp(k, "rt")) snprintf(cfg->pad_layer[PB_RT], sizeof cfg->pad_layer[PB_RT], "%s", v);
+            else for (int i = 0; pad_names[i]; i++) if (!strcmp(k, pad_names[i])) snprintf(cfg->pad_layer[i], sizeof cfg->pad_layer[i], "%s", v);
         } else if (!strcmp(section, "gamepad")) {
             if (!strcmp(k, "lt")) snprintf(cfg->pad_lt, sizeof cfg->pad_lt, "%s", v);
             else if (!strcmp(k, "rt")) snprintf(cfg->pad_rt, sizeof cfg->pad_rt, "%s", v);
@@ -342,6 +418,7 @@ static void config_load(Config *cfg, const char *path) {
             else if (!strcmp(k, "stick_curve")) cfg->stick_curve = (float)atof(v);
             else if (!strcmp(k, "stick_range")) cfg->stick_range = (float)atof(v);
             else if (!strcmp(k, "rightstick_views")) cfg->rstick_views = atoi(v);
+            else if (!strcmp(k, "pointer_speed")) { cfg->pointer_speed = (float)atof(v); if (cfg->pointer_speed < 0.1f) cfg->pointer_speed = 0.1f; if (cfg->pointer_speed > 5) cfg->pointer_speed = 5; }
             else for (int i = 0; pad_names[i]; i++) if (!strcmp(k, pad_names[i])) snprintf(cfg->pad[i], sizeof cfg->pad[i], "%s", v);
         } else if (!strcmp(section, "joystick")) {
             if (!strcmp(k, "device")) snprintf(cfg->stk_device, sizeof cfg->stk_device, "%s", v);
@@ -408,6 +485,9 @@ static int key_by_name(const char *n) {
         {"ESC", 0x01}, {"ENTER", 0x1C}, {"RETURN", 0x1C}, {"SPACE", 0x39}, {"TAB", 0x0F}, {"BACKSPACE", 0x0E},
         {"MINUS", 0x4A}, {"PLUS", 0x4E}, {"EQUALS", 0x0D}, {"COMMA", 0x33}, {"PERIOD", 0x34}, {"SLASH", 0x35},
         {"UP", 0x148}, {"DOWN", 0x150}, {"LEFT", 0x14B}, {"RIGHT", 0x14D},
+        {"PGUP", 0x149}, {"PGDN", 0x151}, {"PAGEUP", 0x149}, {"PAGEDOWN", 0x151}, {"HOME", 0x147}, {"END", 0x14F},
+        {"INSERT", 0x152}, {"DELETE", 0x153},
+        {"CTRL", 0x1D}, {"ALT", 0x38}, {"SHIFT", 0x2A},   /* held on their own, e.g. with the stick's arrows */
         {"KP0", 0x52}, {"KP1", 0x4F}, {"KP2", 0x50}, {"KP3", 0x51}, {"KP4", 0x4B}, {"KP5", 0x4C},
         {"KP6", 0x4D}, {"KP7", 0x47}, {"KP8", 0x48}, {"KP9", 0x49}, {"KPPLUS", 0x4E}, {"KPMINUS", 0x4A},
         {"F1", 0x3B}, {"F2", 0x3C}, {"F3", 0x3D}, {"F4", 0x3E}, {"F5", 0x3F}, {"F6", 0x40}, {"F7", 0x41},
@@ -468,6 +548,11 @@ typedef struct {
     Action pad_layer_act[32];  /* [gamepad_layer]: while a 'layer' button is held */
     Action pad_held[32];       /* the action a held button started (its release ends it) */
     int layer_held;
+    int mouse_bits[3];         /* mouse buttons held by the mouse, the gamepad or stick, the game profile */
+    int stick_keys[4];         /* PAD_ACTION: arrow keys held by the left stick (L R U D) */
+    int mod_arrow;             /* PAD_ACTION: actions held that are a modifier + an arrow key */
+    double pad_last_ms;
+    int monitor_ega;           /* the monitor in use, -1 = not set yet */
     int joy_buttons;
     uint8_t pad_route[32]; /* where a held pad button went: 0 none, 1 mouse, 2 its action */
     int view_dir;          /* direction of the right stick or hat + 1 (1 = centre, 0 = not yet seen) */
@@ -546,12 +631,31 @@ static void tap(App *a, int mods, int key) {
     send_mods(a, mods, 0);
 }
 
+/* the mouse buttons the game sees: those of the mouse (src 0), of the
+ * gamepad and stick (1) and those the game profile holds (2) together */
+static void mouse_bits(App *a, int src, int bits, int down) {
+    if (down) a->mouse_bits[src] |= bits; else a->mouse_bits[src] &= ~bits;
+    machine_mouse_buttons(a->m, a->mouse_bits[0] | a->mouse_bits[1] | a->mouse_bits[2]);
+}
+
+static const int arrow_codes[4] = {0x14B, 0x14D, 0x148, 0x150}; /* L R U D */
+static int is_arrow(int k) { return k == 0x148 || k == 0x150 || k == 0x14B || k == 0x14D; }
+/* PAD_ACTION: while a button holds a modifier + arrow key (an attack in
+ * Blade Warrior: Ctrl + arrow), the arrows the left stick holds are let go,
+ * so that the game sees exactly that combination */
+static void stick_keys_pause(App *a, int pause) {
+    for (int i = 0; i < 4; i++) if (a->stick_keys[i]) send_key(a, arrow_codes[i], !pause);
+}
+
 static void do_action(App *a, Action *act, int down) {
-    if (act->mouse) {
-        int b = a->m->mouse_buttons;
-        if (down) b |= act->mouse; else b &= ~act->mouse;
-        machine_mouse_buttons(a->m, b);
-        return;
+    if (act->mouse) { mouse_bits(a, 1, act->mouse, down); return; }
+    if (GAME.pad_style == PAD_ACTION && act->mods && is_arrow(act->key) && !act->release_key) {
+        if (down) { if (!a->mod_arrow++) stick_keys_pause(a, 1); }
+        else {
+            send_key(a, act->key, 0); send_mods(a, act->mods, 0);
+            if (a->mod_arrow > 0 && !--a->mod_arrow) stick_keys_pause(a, 0);
+            return;
+        }
     }
     if (act->joy) {
         int bit = 1 << (act->joy - 1);
@@ -586,7 +690,7 @@ static void update_title(App *a) {
     if (a->tempo > 0) n += snprintf(title + n, sizeof title - n, "  |  speed %.0f%%", a->tempo * 100);
     if (a->fps >= 0) n += snprintf(title + n, sizeof title - n, "  |  fps %.0f", a->fps);
     else n += snprintf(title + n, sizeof title - n, "  |  fps -");
-    n += snprintf(title + n, sizeof title - n, "  |  CPU %.3g MIPS", a->m ? a->m->ips : a->cfg.mips);
+    n += snprintf(title + n, sizeof title - n, "  |  CPU %.3g MIPS", a->m ? (a->m->phase_ips > 0 ? a->m->phase_ips : a->m->ips) : a->cfg.mips);
     if (GAME.title && a->m) {
         char extra[128] = "";
         GAME.title(a->m, extra, sizeof extra);
@@ -649,8 +753,31 @@ void host_ini_set(const char *section, const char *key, const char *value) { if 
 void host_send_key(int xt, int down) { if (the_app) send_key(the_app, xt, down); }
 Config *host_config(void) { return the_app ? &the_app->cfg : NULL; }
 void host_title(void) { if (the_app) update_title(the_app); }
+static void mouse_bits(App *a, int src, int bits, int down);
+void host_mouse_buttons(int buttons) {
+    if (!the_app) return;
+    mouse_bits(the_app, 2, 7, 0);
+    mouse_bits(the_app, 2, buttons, 1);
+}
+int host_pad_layer(void) { return the_app && the_app->layer_held; }
+void host_toggle_monitor(void) {
+    App *a = the_app;
+    if (!a) return;
+    a->cfg.monitor = !a->monitor_ega;
+    a->monitor_ega = a->cfg.monitor;
+    if (a->gl) crtgl_set_monitor(a->gl, a->cfg.monitor);
+    ini_set(a->ini_path, "display", "monitor", a->cfg.monitor ? "ega" : "vga");
+    a->shader_name = NULL;
+    set_status(a, a->cfg.monitor ? "EGA monitor (saved)" : "VGA monitor (saved)");
+}
+void host_path(const char *name, char *out, size_t n) { snprintf(out, n, "%s%s", the_app ? the_app->base : "", name); }
+void host_ini_set_file(const char *name, const char *section, const char *key, const char *value) {
+    char p[1300]; host_path(name, p, sizeof p);
+    ini_set(p, section, key, value);
+}
 
 static void set_capture(App *a, int on) {
+    if (GAME.mouse_absolute) return;   /* the pointer in the window is the game's */
     if (on == a->captured) return;
     a->captured = on;
     SDL_SetWindowRelativeMouseMode(a->win, on);
@@ -993,7 +1120,7 @@ static void pad_button(App *a, int btn, int down) {
     int route;
     if (down) {
         if (a->pad_route[btn]) return; /* already held */
-        route = (pointer_menu(a) && (btn == SDL_GAMEPAD_BUTTON_SOUTH || btn == SDL_GAMEPAD_BUTTON_EAST)) ? 1 : 2;
+        route = (GAME.pad_style == PAD_FLIGHT && pointer_menu(a) && (btn == SDL_GAMEPAD_BUTTON_SOUTH || btn == SDL_GAMEPAD_BUTTON_EAST)) ? 1 : 2;
         a->pad_route[btn] = (uint8_t)route;
     } else {
         route = a->pad_route[btn];
@@ -1001,10 +1128,7 @@ static void pad_button(App *a, int btn, int down) {
         if (!route) return;
     }
     if (route == 1) {
-        int bit = btn == SDL_GAMEPAD_BUTTON_SOUTH ? 1 : 2;
-        int b = a->m->mouse_buttons;
-        if (down) b |= bit; else b &= ~bit;
-        machine_mouse_buttons(a->m, b);
+        mouse_bits(a, 1, btn == SDL_GAMEPAD_BUTTON_SOUTH ? 1 : 2, down);
     } else {
         if (a->pad_act[btn].layer) { a->layer_held = down; return; }
         /* while a layer button is held, its [gamepad_layer] action (if any);
@@ -1073,6 +1197,62 @@ static void trigger(App *a, Action *act, float v, double *next, int *down, doubl
 /* release everything the gamepad still holds (gamepad unplugged) */
 static void pad_release_all(App *a) {
     for (int b = 0; b < 32; b++) if (a->pad_route[b]) pad_button(a, b, 0);
+    for (int i = 0; i < 4; i++) if (a->stick_keys[i]) { if (!a->mod_arrow) send_key(a, arrow_codes[i], 0); a->stick_keys[i] = 0; }
+    a->mod_arrow = 0; a->layer_held = 0;
+}
+
+static void poll_gamepad_action(App *a, double now_ms) {
+    double dt = a->pad_last_ms > 0 ? (now_ms - a->pad_last_ms) / 1000.0 : 0;
+    if (dt > 0.25) dt = 0.25;
+    a->pad_last_ms = now_ms;
+    /* left stick = arrow keys, with a little hysteresis; mostly sideways
+     * gives no up or down (in Blade Warrior walking would otherwise catch
+     * or pick up), mostly up or down no sideways */
+    float x = SDL_GetGamepadAxis(a->pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
+    float y = SDL_GetGamepadAxis(a->pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
+    /* on a screen with a pointer (GameInfo.stick_pointer) the left stick
+     * moves the pointer, as the right stick always does */
+    int lpointer = GAME.stick_pointer && GAME.stick_pointer(a->m);
+    float on = a->cfg.deadzone + 0.1f, off = a->cfg.deadzone;
+    int want[4];
+    want[0] = x < -(a->stick_keys[0] ? off : on);
+    want[1] = x > (a->stick_keys[1] ? off : on);
+    want[2] = y < -(a->stick_keys[2] ? off : on);
+    want[3] = y > (a->stick_keys[3] ? off : on);
+    if (SDL_fabsf(x) > 2.0f * SDL_fabsf(y)) want[2] = want[3] = 0;
+    if (SDL_fabsf(y) > 2.0f * SDL_fabsf(x)) want[0] = want[1] = 0;
+    if (lpointer) want[0] = want[1] = want[2] = want[3] = 0;
+    for (int i = 0; i < 4; i++)
+        if (want[i] != a->stick_keys[i]) {
+            a->stick_keys[i] = want[i];
+            if (!a->mod_arrow) send_key(a, arrow_codes[i], want[i]);
+        }
+    /* triggers as buttons */
+    float lt = SDL_GetGamepadAxis(a->pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0f;
+    float rt = SDL_GetGamepadAxis(a->pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0f;
+    int ld = a->pad_route[PB_LT] ? lt > 0.3f : lt > 0.5f, rd = a->pad_route[PB_RT] ? rt > 0.3f : rt > 0.5f;
+    if (ld != (a->pad_route[PB_LT] != 0)) pad_button(a, PB_LT, ld);
+    if (rd != (a->pad_route[PB_RT] != 0)) pad_button(a, PB_RT, rd);
+    /* right stick = mouse pointer: one screen width per second at full
+     * deflection, finer near the centre */
+    for (int s = 0; s < 2; s++) {
+        float rx, ry;
+        if (s == 0) { rx = SDL_GetGamepadAxis(a->pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f; ry = SDL_GetGamepadAxis(a->pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f; }
+        else if (lpointer) { rx = x; ry = y; }
+        else break;
+        const float dz = s == 0 ? 0.15f : (a->cfg.deadzone < 0.15f ? 0.15f : a->cfg.deadzone);
+        float mag = SDL_sqrtf(rx * rx + ry * ry);
+        if (mag <= dz) continue;
+        float k = ((mag > 1 ? 1 : mag) - dz) / (1 - dz); k *= k;
+        float sp = 320.0f * a->cfg.pointer_speed * (float)dt;
+        a->mouse_fx += rx / mag * k * sp * 2;   /* the driver counts 640 across */
+        a->mouse_fy += ry / mag * k * sp;
+    }
+    {
+        int dx = (int)a->mouse_fx, dy = (int)a->mouse_fy;
+        a->mouse_fx -= dx; a->mouse_fy -= dy;
+        if (dx || dy) machine_mouse_move(a->m, dx, dy);
+    }
 }
 
 /* look-around keys by direction: R, UR, up, UL, L, DL, D, DR, then forward;
@@ -1082,6 +1262,7 @@ static const int keypad_look[9] = {0x4D, 0x49, 0x4C, 0x47, 0x4B, 0x4F, 0x50, 0x5
 static void poll_gamepad(App *a, double now_ms) {
     a->pad_ok = 0;
     if (!a->pad) return;
+    if (GAME.pad_style == PAD_ACTION) { poll_gamepad_action(a, now_ms); return; }
     float x = axis(a, SDL_GAMEPAD_AXIS_LEFTX), y = axis(a, SDL_GAMEPAD_AXIS_LEFTY);
     int menu = !machine_in_3d(a->m);
     if (pointer_menu(a)) {
@@ -1251,9 +1432,7 @@ static void stick_button(App *a, int b, int down) {
         if (!route) return;
     }
     if (route == 1) {
-        int bit = b == 0 ? 1 : 2, mb = a->m->mouse_buttons;
-        if (down) mb |= bit; else mb &= ~bit;
-        machine_mouse_buttons(a->m, mb);
+        mouse_bits(a, 1, b == 0 ? 1 : 2, down);
     } else {
         int k = a->stk_act[b].key;
         if (down) key_note(a, k);
@@ -1535,6 +1714,9 @@ int main(int argc, char **argv) {
     for (int i = 0; pad_names[i]; i++) { a->pad_act[i] = parse_action(a->cfg.pad[i]); a->pad_layer_act[i] = parse_action(a->cfg.pad_layer[i]); }
     a->lt_act = parse_action(a->cfg.pad_lt);
     a->rt_act = parse_action(a->cfg.pad_rt);
+    a->pad_act[PB_LT] = a->lt_act; a->pad_act[PB_RT] = a->rt_act;
+    a->pad_layer_act[PB_LT] = parse_action(a->cfg.pad_layer[PB_LT]);
+    a->pad_layer_act[PB_RT] = parse_action(a->cfg.pad_layer[PB_RT]);
     for (int i = 0; i < STK_BUTTONS; i++) a->stk_act[i] = parse_action(a->cfg.stk[i]);
     open_first_pad(a);
     open_sticks(a);
@@ -1551,7 +1733,9 @@ int main(int argc, char **argv) {
         GAME.startup_keys(&a->cfg, a->game_joy, codes);
         if (codes[0]) machine_queue_keys(a->m, codes, GAME.startup_delay_ms);
     }
-    if (a->gl) crtgl_set_monitor(a->gl, a->cfg.monitor < 0 ? GAME.ega_monitor : a->cfg.monitor);
+    a->monitor_ega = a->cfg.monitor < 0 ? (GAME.monitor_ega ? GAME.monitor_ega(a->m) : GAME.ega_monitor) : a->cfg.monitor;
+    if (a->gl) crtgl_set_monitor(a->gl, a->monitor_ega);
+    if (a->gl && a->cfg.white_point > 0) crtgl_set_white_point(a->gl, (float)a->cfg.white_point);
     a->m->ips = a->cfg.mips;
     set_game_rate(a, a->cfg.frame_rate);
     a->pace_rate = a->cfg.frame_rate;
@@ -1592,8 +1776,9 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (GAME.start) GAME.start(a->m, &a->cfg);
     if (a->cfg.fullscreen) set_capture(a, 1);
-    else set_status(a, "Click in the window to use the mouse (Ctrl+F10 releases it)");
+    else if (!GAME.mouse_absolute) set_status(a, "Click in the window to use the mouse (Ctrl+F10 releases it)");
     if (!a->gl && !a->cfg.renderer_sdl && a->cfg.shader != SHADER_NONE)
         set_status(a, "OpenGL 3.3 not available: CRT shader off (see the -gl.log file)");
     Uint64 last = SDL_GetPerformanceCounter();
@@ -1659,13 +1844,14 @@ int main(int argc, char **argv) {
                 if ((sc == SDL_SCANCODE_F11 || sc == SDL_SCANCODE_F12) && (e.key.mod & SDL_KMOD_CTRL)) {
                     if (down && a->cfg.frame_rate > 0) {
                         /* frames are paced: the frame rate is the game speed */
-                        a->cfg.frame_rate = SDL_round(a->cfg.frame_rate * (sc == SDL_SCANCODE_F12 ? 1.1 : 1 / 1.1));
+                        if (GAME.fps_step > 0) a->cfg.frame_rate += sc == SDL_SCANCODE_F12 ? GAME.fps_step : -GAME.fps_step;
+                        else a->cfg.frame_rate = SDL_round(a->cfg.frame_rate * (sc == SDL_SCANCODE_F12 ? 1.1 : 1 / 1.1));
                         if (a->cfg.frame_rate < 5) a->cfg.frame_rate = 5;
                         if (a->cfg.frame_rate > 200) a->cfg.frame_rate = 200;
                         a->pace_rate = -1; apply_rate(a);
                         char v[32]; snprintf(v, sizeof v, "%g", a->cfg.frame_rate);
                         ini_set(a->ini_path, "game", "frame_rate", v);
-                        char msg[64]; snprintf(msg, sizeof msg, "Frame rate in flight: %g/s (saved)", a->cfg.frame_rate);
+                        char msg[64]; snprintf(msg, sizeof msg, GAME.frame_by_retrace ? "Speed: %g frames per second (saved)" : "Frame rate in flight: %g/s (saved)", a->cfg.frame_rate);
                         set_status(a, msg);
                     } else if (down) {
                         a->cfg.mips *= sc == SDL_SCANCODE_F12 ? 1.25 : 0.8;
@@ -1710,15 +1896,7 @@ int main(int argc, char **argv) {
                     break;
                 }
                 if (sc == SDL_SCANCODE_F1 && (e.key.mod & SDL_KMOD_CTRL)) {
-                    if (down && !e.key.repeat) {
-                        int ega = a->cfg.monitor < 0 ? GAME.ega_monitor : a->cfg.monitor;
-                        a->cfg.monitor = !ega;
-                        if (a->gl) crtgl_set_monitor(a->gl, a->cfg.monitor);
-                        ini_set(a->ini_path, "display", "monitor", a->cfg.monitor ? "ega" : "vga");
-                        a->shader_name = NULL;
-                        set_status(a, a->cfg.monitor ? "EGA monitor (saved)" : "VGA monitor (saved)");
-                        send_key(a, 0x1D, 0);
-                    }
+                    if (down && !e.key.repeat) { host_toggle_monitor(); send_key(a, 0x1D, 0); }
                     break;
                 }
                 if (sc == SDL_SCANCODE_F4 && (e.key.mod & SDL_KMOD_CTRL) && machine_has_hires()) {
@@ -1767,6 +1945,16 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_EVENT_MOUSE_MOTION: {
+                if (GAME.mouse_absolute) {
+                    /* where the pointer is over the picture is where the game's is */
+                    if (a->dst.w <= 0 || a->dst.h <= 0) break;
+                    float d = SDL_GetWindowPixelDensity(a->win);
+                    double fx = (e.motion.x * d - a->dst.x) / a->dst.w, fy = (e.motion.y * d - a->dst.y) / a->dst.h;
+                    if (fx < 0) fx = 0; if (fx > 0.9999) fx = 0.9999;
+                    if (fy < 0) fy = 0; if (fy > 0.9999) fy = 0.9999;
+                    machine_mouse_abs(a->m, fx, fy);
+                    break;
+                }
                 if (!a->captured) break;
                 /* The game moves its own cursor by the driver's position deltas
                  * one driver unit per screen pixel), so feed relative motion scaled to the
@@ -1779,16 +1967,18 @@ int main(int argc, char **argv) {
                 if (dx || dy) machine_mouse_move(a->m, dx, dy);
                 break;
             }
-            case SDL_EVENT_WINDOW_FOCUS_LOST: set_capture(a, 0); memset(a->kb_held, 0, sizeof a->kb_held); memset(a->kb_taken, 0, sizeof a->kb_taken); break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                set_capture(a, 0); memset(a->kb_held, 0, sizeof a->kb_held); memset(a->kb_taken, 0, sizeof a->kb_taken);
+                if (GAME.pad_style == PAD_ACTION) pad_release_all(a);
+                mouse_bits(a, 0, 7, 0);
+                break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
-                if (!a->captured) {
+                if (!a->captured && !GAME.mouse_absolute) {
                     if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) set_capture(a, 1);
                     break;
                 }
                 int bit = e.button.button == SDL_BUTTON_LEFT ? 1 : (e.button.button == SDL_BUTTON_RIGHT ? 2 : (e.button.button == SDL_BUTTON_MIDDLE ? 4 : 0));
-                int b = a->m->mouse_buttons;
-                if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) b |= bit; else b &= ~bit;
-                machine_mouse_buttons(a->m, b);
+                mouse_bits(a, 0, bit, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
                 break;
             }
             case SDL_EVENT_GAMEPAD_ADDED: open_first_pad(a); break;
@@ -1806,6 +1996,18 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (GAME.mouse_absolute) {
+            /* the game draws its own pointer: hide the system one over the picture */
+            float mx, my; SDL_GetMouseState(&mx, &my);
+            float d = SDL_GetWindowPixelDensity(a->win);
+            int over = (SDL_GetWindowFlags(a->win) & SDL_WINDOW_MOUSE_FOCUS) && mx * d >= a->dst.x && my * d >= a->dst.y &&
+                       mx * d < a->dst.x + a->dst.w && my * d < a->dst.y + a->dst.h;
+            if (over) SDL_HideCursor(); else SDL_ShowCursor();
+        }
+        if (a->cfg.monitor < 0 && GAME.monitor_ega) {   /* the monitor follows the game */
+            int ega = GAME.monitor_ega(a->m) != 0;
+            if (ega != a->monitor_ega) { a->monitor_ega = ega; if (a->gl) crtgl_set_monitor(a->gl, ega); a->shader_name = NULL; }
+        }
         Uint64 now = SDL_GetPerformanceCounter();
         double dt = (now - last) / freq;
         last = now;

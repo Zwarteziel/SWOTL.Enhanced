@@ -1,5 +1,5 @@
 # Blade Warrior: logo, main menu, new game, walk right, sword, map, back, walk left
-0 intro 4770
+# start-up at 4770 cycles: env.txt
 2000 shot a02
 6000 shot a06
 12000 shot a12

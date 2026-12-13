@@ -437,8 +437,9 @@ static void int10(Machine *m) {
         case 0x02: for (int i = 0; i < 17; i++) m->attr[i] = rd8(m, c->s[ES], (uint16_t)(R(DX) + i)); break;
         case 0x03: break;
         case 0x07: setBH(c, m->attr[BLr & 31]); break;
-        case 0x10: vga_set_dac(m, BLr, DHr, CHr, CLr); break;
+        case 0x10: m->stat_dac++; vga_set_dac(m, BLr, DHr, CHr, CLr); break;
         case 0x12:
+            m->stat_dac++;
             for (int i = 0; i < R(CX); i++) {
                 uint16_t o = (uint16_t)(R(DX) + i * 3);
                 vga_set_dac(m, (R(BX) + i) & 255, rd8(m, c->s[ES], o), rd8(m, c->s[ES], (uint16_t)(o + 1)), rd8(m, c->s[ES], (uint16_t)(o + 2)));
