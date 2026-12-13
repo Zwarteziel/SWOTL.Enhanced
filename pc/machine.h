@@ -77,6 +77,17 @@ typedef struct Machine {
      * games that reset the driver after every menu choice). Both 0 = as a
      * real driver. */
     int mouse_click_once, mouse_keep_on_reset, mouse_reset_done;
+    /* key_once: keys (scancode, 0x100 + code for an extended key; 0 =
+     * unused) that act once per press, for games that act on every frame in
+     * which a key is down (Blade Warrior's menus and Enter): the game sees
+     * the key down until the first frame after it got it, however long it
+     * is held, and no key repeat. The list may change at any time (e.g. per
+ * screen): a key pressed before it was on the list is released as usual.
+ * key_once_delay_us: how long after the
+     * start of that frame's retrace the release comes (default 8 ms). */
+    int key_once[4];
+    double key_once_delay_us;
+    int ko_code, ko_state, ko_held; uint64_t ko_rc; double ko_release_at;
     int mouse_phys;            /* buttons really held */
     int mouse_shown_btn;       /* buttons the game may see (mouse_click_once) */
     int mouse_seen[3];
@@ -155,6 +166,11 @@ typedef struct Machine {
      * tight loop that waits for the retrace instead of running every turn. */
     double retrace_hz;
     int retrace_idle;
+    /* a speed of its own for a phase of the game (e.g. a start-up at the
+     * speed of an old PC), set by the game profile: > 0 = the CPU runs at
+     * this many million instructions per second and the retrace comes at the
+     * monitor's 70 Hz, whatever ips and retrace_hz say. 0 = off. */
+    double phase_ips;
     uint64_t retrace_count;   /* retraces seen by the game */
     int saw_retrace, poll_3da_run;
     uint64_t last_3da_ic;
@@ -228,6 +244,8 @@ void machine_set_retrace(Machine *m, double hz, int idle);
 /* write an OPL register (0x000-0x1FF; 0x100+ = the OPL3's second bank) from
  * game code: the sound so far is made first, so the change starts now */
 void machine_opl_write(Machine *m, int reg, uint8_t v);
+/* make the sound up to now (so that audio_gen_pos is the present) */
+void machine_audio_sync(Machine *m);
 
 /* 1 when the game profile has a high-resolution 3D view (GAME.view) */
 int machine_has_hires(void);

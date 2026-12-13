@@ -32,5 +32,9 @@ screenshots that changed. A change that is meant (a fix, a new feature) is
 then recorded with `run.sh` into that game's `expected.txt`.
 
 The expected results were recorded on 13 December 2026 from BH1942 0.1.19,
-TFH-BOB 0.1.22, SWOTL 0.1.39 (on the core since SWOTL 0.2.0: re-recorded then), Blade Warrior 1.2.3, Shadow Sorcerer 1.1.0 and
-BloodNet 0.5.0.
+TFH-BOB 0.1.22, SWOTL 0.1.39 and Blade Warrior 1.2.3 (both re-recorded when
+they moved to the core: SWOTL 0.2.0, Blade Warrior 1.3.0, which starts the
+BIOS clock at the time of day and has the Amiga colours on, as the game's
+defaults), Shadow Sorcerer 1.1.0 and BloodNet 0.5.0. A test folder can hold
+`env.txt` with extra environment, e.g. `LWAC_SET=intro_cycles=4770` (game
+settings for the test runner).

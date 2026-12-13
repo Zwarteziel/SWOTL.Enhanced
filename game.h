@@ -51,6 +51,15 @@ typedef struct GameInfo {
     const char *original;     /* "Their Finest Hour (1989)", for the ini file */
     int ega_monitor;          /* monitor=auto: 1 = EGA monitor, 0 = VGA monitor */
     const char *args_example; /* example for args= in the ini file */
+    /* PAD_ACTION games: the ini comment lines for sound= ("; " in front of
+     * each, "\n" after each); NULL = a short general one */
+    const char *sound_help;
+    /* ini comment lines for mips= and for frame_rate= (each "; ...\n");
+     * NULL = the core's, written for the flight games */
+    const char *mips_help, *fps_help;
+    /* PAD_ACTION games: extra ini comment lines for [gamepad] (each "; ...\n")
+     * and the end of the first comment line of [gamepad_layer]; NULL = none */
+    const char *pad_help, *pad_layer_help;
     /* default emulated CPU speed (mips=) in million instructions per second;
      * 0 = the core default (40). The 1988/1989 games run per frame, so their
      * speed follows the CPU speed: they get the speed of their machines. */
@@ -77,11 +86,37 @@ typedef struct GameInfo {
      * go to the joystick port, as in flight. 0 = in menus they drive the
      * mouse pointer and buttons 1/2 click (games with a pointer). */
     int menu_joystick;
+    /* how the gamepad drives the game: PAD_FLIGHT = left stick is the
+     * joystick (in menus with a pointer: the mouse pointer), triggers tap
+     * keys or work the rudder, right stick looks around; PAD_ACTION (games
+     * played on the keyboard) = left stick is the arrow keys, right stick
+     * the mouse pointer, the triggers are buttons like the others ('lt' and
+     * 'rt', also in [gamepad_layer]) */
+    int pad_style;
+    /* 1 = the mouse pointer in the window is the game's pointer (games that
+     * draw a pointer and use the driver's position): no capture, the system
+     * pointer is hidden over the picture. 0 = the mouse is captured and moves
+     * the game's pointer by relative motion. */
+    int mouse_absolute;
+    /* how often audio_tick runs, per second of sound; 0 = 1000 */
+    double audio_tick_hz;
+    /* Ctrl+F11 / Ctrl+F12 change frame_rate by this many frames per second;
+     * 0 = 10% */
+    double fps_step;
 
     void (*defaults)(Config *c);
+    /* the machine is set up (speed, frame rate, sound): the profile applies
+     * its own settings to it. Also in the test runner. NULL = none. */
+    void (*start)(struct Machine *m, const Config *c);
+    /* monitor=auto: 1 = EGA monitor, 0 = VGA monitor, asked for every frame
+     * (e.g. VGA once the game has set VGA colours); NULL = ega_monitor */
+    int (*monitor_ega)(struct Machine *m);
     /* game-specific lines of the [game] section of the ini file */
     void (*ini_write)(FILE *f, const Config *c);
-    int (*ini_read)(Config *c, const char *key, const char *value); /* 1 = known key */
+    /* a key of the ini file the core does not know (any section but the
+     * gamepad and joystick ones, so that the settings of an older ini file
+     * of the game carry over); 1 = known key */
+    int (*ini_read)(Config *c, const char *key, const char *value);
     /* the game's command line; joy = a joystick is offered to the game */
     void (*build_args)(const Config *c, int joy, char *out, size_t n);
     /* keys typed for the player at start-up, e.g. the answer to a graphics
@@ -105,6 +140,10 @@ typedef struct GameInfo {
      * title: extra text for the title bar (written into buf, "" = none). */
     int (*key)(struct Machine *m, int sdl, int down, int repeat, int mods);
     int (*pad)(struct Machine *m, int button, int down);
+    /* PAD_ACTION: 1 = the left stick drives the mouse pointer now instead of
+     * being the arrow keys (e.g. on a menu or map with a pointer), asked
+     * for every frame. NULL = always the arrow keys. */
+    int (*stick_pointer)(struct Machine *m);
     int (*paused)(struct Machine *m);
     void (*frame)(struct Machine *m);
     void (*title)(struct Machine *m, char *buf, size_t n);
@@ -156,6 +195,9 @@ typedef struct GameInfo {
     const struct GameAudio *audio;
     const char *view_help;              /* ini comment lines for hires= (with "; ") */
 } GameInfo;
+
+/* GameInfo.pad_style */
+enum { PAD_FLIGHT = 0, PAD_ACTION };
 
 /* GameInfo.file_event kinds */
 enum { FILE_OPENED = 1, FILE_CREATED, FILE_READ, FILE_WRITTEN };

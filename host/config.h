@@ -28,6 +28,8 @@ typedef struct Config {
     float stick_curve;   /* 1 = linear (like the original joystick), higher = calmer centre */
     float stick_range;   /* deflection at full stick, 0.3..1 */
     float mouse_speed;
+    float pointer_speed; /* PAD_ACTION: speed of the pointer on the right stick */
+    int white_point;     /* kelvin of white with the CRT shader, 0 = as the monitor */
     double key_rate, key_delay;
     int show_fps;
     int shader;          /* SHADER_* (crt_gl.h) */
