@@ -16,6 +16,7 @@
 #include "crt_gl.h"
 #include "config.h"
 #include "game.h"
+#include "host.h"
 #include "version.h"   /* APP_VERSION, from the game repository */
 
 #define APP_NAME GAME.name
@@ -249,6 +250,16 @@ static void config_write(const char *path, const Config *c) {
         "; Deflection at full stick, 0.3 - 1.0 (lower = gentler maximum input)\n"
         "stick_range=%g\n",
         c->pad_lt, c->pad_rt, c->rstick_views, c->deadzone, c->stick_curve, c->stick_range);
+    {
+        int any = 0;
+        for (int b = 0; b < 32 && pad_names[b]; b++) if (c->pad_layer[b][0]) any = 1;
+        if (any) {
+            fprintf(f, "\n[gamepad_layer]\n"
+                       "; Buttons while a button set to 'layer' is held (values as in [gamepad]).\n");
+            for (size_t i = 0; i < sizeof order / sizeof order[0]; i++)
+                if (c->pad_layer[order[i]][0]) fprintf(f, "%s=%s\n", pad_names[order[i]], c->pad_layer[order[i]]);
+        }
+    }
     fprintf(f,
         "\n[joystick]\n"
         "; A flight stick or any other joystick that is not a gamepad (for example a\n"
@@ -322,6 +333,8 @@ static void config_load(Config *cfg, const char *path) {
             else if (!strcmp(k, "monitor")) cfg->monitor = !SDL_strcasecmp(v, "ega") ? 1 : (!SDL_strcasecmp(v, "vga") ? 0 : -1);
             else if (!strcmp(k, "renderer")) cfg->renderer_sdl = !SDL_strcasecmp(v, "sdl");
             else if (!strcmp(k, "hires")) { int n = atoi(v); cfg->hires = n <= 0 ? 0 : (n == 1 ? 4 : (n > 4 ? 4 : n)); }
+        } else if (!strcmp(section, "gamepad_layer")) {
+            for (int i = 0; pad_names[i]; i++) if (!strcmp(k, pad_names[i])) snprintf(cfg->pad_layer[i], sizeof cfg->pad_layer[i], "%s", v);
         } else if (!strcmp(section, "gamepad")) {
             if (!strcmp(k, "lt")) snprintf(cfg->pad_lt, sizeof cfg->pad_lt, "%s", v);
             else if (!strcmp(k, "rt")) snprintf(cfg->pad_rt, sizeof cfg->pad_rt, "%s", v);
@@ -388,7 +401,7 @@ static int sdl_to_xt(SDL_Scancode sc) {
     }
 }
 
-typedef struct { int mods; int key; int release_key; int joy; int release_mods; int rudder; } Action;
+typedef struct { int mods; int key; int release_key; int joy; int release_mods; int rudder; int layer; int mouse; } Action;
 
 static int key_by_name(const char *n) {
     static const struct { const char *name; int code; } t[] = {
@@ -425,6 +438,10 @@ static void parse_one(const char *s, int *mods, int *key, int *joy) {
 static Action parse_action(const char *s) {
     Action a; memset(&a, 0, sizeof a);
     if (!SDL_strcasecmp(s, "RUDDER")) { a.rudder = 1; return a; } /* analog rudder (triggers) */
+    if (!SDL_strcasecmp(s, "layer")) { a.layer = 1; return a; }  /* hold for [gamepad_layer] */
+    if (!SDL_strcasecmp(s, "click")) { a.mouse = 1; return a; }  /* left mouse button */
+    if (!SDL_strcasecmp(s, "rclick")) { a.mouse = 2; return a; } /* right mouse button */
+    if (!s[0] || !SDL_strcasecmp(s, "none")) return a;
     char buf[32]; snprintf(buf, sizeof buf, "%s", s);
     char *slash = strchr(buf, '/');
     if (slash && slash != buf) {
@@ -448,6 +465,9 @@ typedef struct {
     void *src;
     SDL_Gamepad *pad;
     Action pad_act[32], lt_act, rt_act;
+    Action pad_layer_act[32];  /* [gamepad_layer]: while a 'layer' button is held */
+    Action pad_held[32];       /* the action a held button started (its release ends it) */
+    int layer_held;
     int joy_buttons;
     uint8_t pad_route[32]; /* where a held pad button went: 0 none, 1 mouse, 2 its action */
     int view_dir;          /* direction of the right stick or hat + 1 (1 = centre, 0 = not yet seen) */
@@ -527,6 +547,12 @@ static void tap(App *a, int mods, int key) {
 }
 
 static void do_action(App *a, Action *act, int down) {
+    if (act->mouse) {
+        int b = a->m->mouse_buttons;
+        if (down) b |= act->mouse; else b &= ~act->mouse;
+        machine_mouse_buttons(a->m, b);
+        return;
+    }
     if (act->joy) {
         int bit = 1 << (act->joy - 1);
         if (down) a->joy_buttons |= bit; else a->joy_buttons &= ~bit;
@@ -561,6 +587,11 @@ static void update_title(App *a) {
     if (a->fps >= 0) n += snprintf(title + n, sizeof title - n, "  |  fps %.0f", a->fps);
     else n += snprintf(title + n, sizeof title - n, "  |  fps -");
     n += snprintf(title + n, sizeof title - n, "  |  CPU %.3g MIPS", a->m ? a->m->ips : a->cfg.mips);
+    if (GAME.title && a->m) {
+        char extra[128] = "";
+        GAME.title(a->m, extra, sizeof extra);
+        if (extra[0]) n += snprintf(title + n, sizeof title - n, "  |  %s", extra);
+    }
     if (a->status[0]) snprintf(title + n, sizeof title - n, "  |  %s", a->status);
     SDL_SetWindowTitle(a->win, title);
 }
@@ -609,6 +640,15 @@ static void set_status(App *a, const char *msg) {
     a->status_until = SDL_GetTicks() + 2500;
     update_title(a);
 }
+
+/* ------------------------------------------------------------------ host API (host.h) */
+static void ini_set(const char *path, const char *section, const char *key, const char *value);
+static App *the_app;
+void host_status(const char *msg) { if (the_app) set_status(the_app, msg); }
+void host_ini_set(const char *section, const char *key, const char *value) { if (the_app) ini_set(the_app->ini_path, section, key, value); }
+void host_send_key(int xt, int down) { if (the_app) send_key(the_app, xt, down); }
+Config *host_config(void) { return the_app ? &the_app->cfg : NULL; }
+void host_title(void) { if (the_app) update_title(the_app); }
 
 static void set_capture(App *a, int on) {
     if (on == a->captured) return;
@@ -949,6 +989,7 @@ static int pointer_menu(App *a) { return !GAME.menu_joystick && !machine_in_3d(a
 
 static void pad_button(App *a, int btn, int down) {
     if (btn < 0 || btn >= 32) return;
+    if (GAME.pad && GAME.pad(a->m, btn, down)) return;
     int route;
     if (down) {
         if (a->pad_route[btn]) return; /* already held */
@@ -965,9 +1006,17 @@ static void pad_button(App *a, int btn, int down) {
         if (down) b |= bit; else b &= ~bit;
         machine_mouse_buttons(a->m, b);
     } else {
-        int k = a->pad_act[btn].key;
-        if (down) key_note(a, k);
-        do_action(a, &a->pad_act[btn], down);
+        if (a->pad_act[btn].layer) { a->layer_held = down; return; }
+        /* while a layer button is held, its [gamepad_layer] action (if any);
+         * the release ends the action the press started */
+        if (down) {
+            const Action *l = &a->pad_layer_act[btn];
+            int has = l->key || l->joy || l->mouse || l->rudder;
+            a->pad_held[btn] = a->layer_held && has ? *l : a->pad_act[btn];
+        }
+        Action *act = &a->pad_held[btn];
+        if (down) key_note(a, act->key);
+        do_action(a, act, down);
     }
 }
 
@@ -1367,6 +1416,7 @@ static void build_args(App *a, char *out, size_t n, int have_pad) {
 int main(int argc, char **argv) {
     static App app;
     App *a = &app;
+    the_app = a;
     config_defaults(&a->cfg);
     const char *bp = SDL_GetBasePath();
     snprintf(a->base, sizeof a->base, "%s", bp ? bp : "./");
@@ -1482,7 +1532,7 @@ int main(int argc, char **argv) {
     }
     if (a->cfg.fullscreen) SDL_SetWindowFullscreen(a->win, true);
 
-    for (int i = 0; pad_names[i]; i++) a->pad_act[i] = parse_action(a->cfg.pad[i]);
+    for (int i = 0; pad_names[i]; i++) { a->pad_act[i] = parse_action(a->cfg.pad[i]); a->pad_layer_act[i] = parse_action(a->cfg.pad_layer[i]); }
     a->lt_act = parse_action(a->cfg.pad_lt);
     a->rt_act = parse_action(a->cfg.pad_rt);
     for (int i = 0; i < STK_BUTTONS; i++) a->stk_act[i] = parse_action(a->cfg.stk[i]);
@@ -1584,6 +1634,7 @@ int main(int argc, char **argv) {
                 if (a->recording && a->rec.log)
                     fprintf(a->rec.log, "KEY t=%llu sc=%d (%s) %s repeat=%d mod=%04X in3d=%d\n", (unsigned long long)(SDL_GetTicks() - a->rec_start), (int)sc,
                             SDL_GetScancodeName(sc), down ? "down" : "up", e.key.repeat, e.key.mod, machine_in_3d(a->m));
+                if (GAME.key && GAME.key(a->m, (int)sc, down, e.key.repeat, (int)e.key.mod)) break;
                 if (a->cfg.diag_keys && sc == SDL_SCANCODE_F5 && (e.key.mod & SDL_KMOD_CTRL)) {
                     if (down && !e.key.repeat) { rec_toggle(a); send_key(a, 0x1D, 0); }
                     break;
@@ -1786,7 +1837,8 @@ int main(int argc, char **argv) {
         update_view(a);
         update_stick(a, dt);
         Uint64 t0 = SDL_GetPerformanceCounter();
-        machine_run(a->m, edt * 1e6);
+        if (!(GAME.paused && GAME.paused(a->m))) machine_run(a->m, edt * 1e6);
+        if (GAME.frame) GAME.frame(a->m);
         if (a->src_audio && GAME.audio->update) GAME.audio->update(a->src, a->m);
         double spent = (SDL_GetPerformanceCounter() - t0) / freq;
         /* adaptive speed: keep emulation below ~80% of the frame budget */
