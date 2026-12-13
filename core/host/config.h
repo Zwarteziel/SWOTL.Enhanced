@@ -15,7 +15,7 @@ typedef struct Config {
     int scale_mode;      /* 0 nearest, 1 linear, 2 sharp (integer prescale + linear) */
     int aspect;          /* 1 = 4:3 correction */
     int integer_only;    /* integer scaling only */
-    int sound;           /* 0 off, 1 AdLib, 2 Sound Blaster (where the game has it) */
+    int sound;           /* 0 off, 1 AdLib, 2 Sound Blaster (where the game has it), 3 PC speaker */
     int speaker;         /* 0 = PC speaker sounds as a speaker, 1 = played on the AdLib, 2 = Tandy sound chip as well */
     int joystick;        /* -1 auto, 0 off, 1 on */
     int detail;          /* ground detail, range per game */

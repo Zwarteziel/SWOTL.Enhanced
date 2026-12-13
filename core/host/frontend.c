@@ -143,8 +143,8 @@ static void config_write(const char *path, const Config *c) {
         "; Joystick: auto (on when a gamepad or joystick is connected at start, or\n"
         "; with keyboard_flight=stick), on, off\n"
         "joystick=%s\n"
-        "; Music and sound: 1 (or adlib) = AdLib, 0 = PC speaker or off (as the game\n"
-        "; offers). Where the game has a Sound Blaster option: sb.\n"
+        "; Music and sound: 1 (or adlib) = AdLib, speaker = PC speaker, 0 = off (as\n"
+        "; the game offers). Where the game has a Sound Blaster option: sb.\n"
         "sound=%s\n"
         "; PC speaker sounds: pc = as the PC speaker (square wave), adlib = played\n"
         "; with a softer FM instrument on the AdLib (for games that only have\n"
@@ -172,7 +172,7 @@ static void config_write(const char *path, const Config *c) {
         "; Expert: pass your own command line to the game instead (e.g. %s)\n"
         "args=%s\n\n",
         c->joystick < 0 ? "auto" : (c->joystick ? "on" : "off"),
-        c->sound == 2 ? "sb" : (c->sound ? "1" : "0"), c->speaker == 2 ? "tandy" : (c->speaker ? "adlib" : "pc"), c->volume,
+        c->sound == 2 ? "sb" : c->sound == 3 ? "speaker" : (c->sound ? "1" : "0"), c->speaker == 2 ? "tandy" : (c->speaker ? "adlib" : "pc"), c->volume,
         c->kb_flight ? "stick" : "classic", c->kb_ramp, c->kb_return,
         c->key_rate, c->key_delay, c->diag_keys, GAME.args_example ? GAME.args_example : "", c->args);
     fprintf(f,
@@ -298,7 +298,7 @@ static void config_load(Config *cfg, const char *path) {
             else if (!strcmp(k, "mips")) { cfg->mips = atof(v); if (cfg->mips < 0.5) cfg->mips = 0.5; if (cfg->mips > 400) cfg->mips = 400; }
             else if (GAME.ini_read && GAME.ini_read(cfg, k, v)) { /* game-specific */ }
             else if (!strcmp(k, "joystick")) cfg->joystick = !strcmp(v, "on") || !strcmp(v, "1") ? 1 : (!strcmp(v, "off") || !strcmp(v, "0") ? 0 : -1);
-            else if (!strcmp(k, "sound")) cfg->sound = !SDL_strcasecmp(v, "sb") || !SDL_strcasecmp(v, "soundblaster") ? 2 : (!SDL_strcasecmp(v, "adlib") ? 1 : atoi(v));
+            else if (!strcmp(k, "sound")) cfg->sound = !SDL_strcasecmp(v, "sb") || !SDL_strcasecmp(v, "soundblaster") ? 2 : !SDL_strcasecmp(v, "adlib") ? 1 : !SDL_strcasecmp(v, "speaker") || !SDL_strcasecmp(v, "pc") ? 3 : !SDL_strcasecmp(v, "off") ? 0 : atoi(v);
             else if (!strcmp(k, "volume")) cfg->volume = atoi(v);
             else if (!strcmp(k, "speaker")) cfg->speaker = !SDL_strcasecmp(v, "tandy") ? 2 : (!SDL_strcasecmp(v, "adlib") || !SDL_strcasecmp(v, "fm") ? 1 : 0);
             else if (!strcmp(k, "args")) snprintf(cfg->args, sizeof cfg->args, "%s", v);
