@@ -8,7 +8,7 @@ This repository is not a program by itself. Each game repository contains a copy
 |---|---|---|
 | Battlehawks 1942 (1988) | [BH1942.Enhanced](https://github.com/Zwarteziel/BH1942.Enhanced) | uses the core |
 | Their Finest Hour: The Battle of Britain (1989) | [TFH-BOB.Enhanced](https://github.com/Zwarteziel/TFH-BOB.Enhanced) | uses the core |
-| Secret Weapons of the Luftwaffe (1991) | [SWOTL.Enhanced](https://github.com/Zwarteziel/SWOTL.Enhanced) | moves to the core next |
+| Secret Weapons of the Luftwaffe (1991) | [SWOTL.Enhanced](https://github.com/Zwarteziel/SWOTL.Enhanced) | uses the core |
 | Blade Warrior (1991) | [BladeWarrior.Enhanced](https://github.com/Zwarteziel/BladeWarrior.Enhanced) | planned |
 | Shadow Sorcerer (1991) | [ShadowSorcerer.Enhanced](https://github.com/Zwarteziel/ShadowSorcerer.Enhanced) | planned |
 | BloodNet (1993) | BloodNet.Enhanced | planned |

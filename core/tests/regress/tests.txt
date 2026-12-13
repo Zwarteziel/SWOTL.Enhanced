@@ -1,7 +1,7 @@
 # name | headless binary (in bin/) | game dir (relative to $GAMES) | ms | ISO (relative to $GAMES, or -) | extra args
 bh1942          | bh1942-0.1.19        | BHAWKS                 | 61000 | -                                | 
 tfh-bob         | tfh-bob-0.1.22       | BOB                    | 49000 | -                                | 
-swotl           | swotl-0.1.39         | SWOTL                  | 49000 | -                                | 
+swotl           | swotl-0.2.0          | SWOTL                  | 49000 | -                                | 
 bladewarrior    | bladewarrior-1.2.3   | BLADEWAR               | 41000 | -                                | 0 vga
 shadowsorcerer  | shadowsorcerer-1.1.0 | SHDWSRCR               | 41000 | -                                | 
 bloodnet-disk   | bloodnet-0.5.0       | BN-DISK                | 45000 | none                             | 
