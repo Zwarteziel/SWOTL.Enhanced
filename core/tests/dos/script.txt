@@ -1,0 +1,5 @@
+# mouse moves and a click for the event handler
+1500 mouse 0.2 0.2
+2000 mouse 0.7 0.6
+2500 click 1
+9000 shot end

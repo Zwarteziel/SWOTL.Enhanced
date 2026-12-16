@@ -191,6 +191,21 @@ typedef struct GameInfo {
      * for reads and writes). NULL = none. */
     void (*int_event)(struct Machine *m, int intno, uint16_t ax);
     void (*file_event)(struct Machine *m, int kind, const char *path, unsigned requested, unsigned done);
+    /* DOS set-up: dos_setup runs once the machine is made, before the
+     * program is loaded (to mount a CD image, set an overlay folder, switch
+     * on EMS: see machine_mount_cd and the functions next to it).
+     * mcb_first: the segment of the first memory block (0 = 019Fh; it sets
+     * where the program lands). env_paras: size of the first program's
+     * environment in paragraphs (0 = 20h, -1 = just big enough). blaster:
+     * the BLASTER variable (NULL = "A220 I7 D1 T3"). mouse_cb_regs: may
+     * change the registers the game's mouse event handler gets (INT 33h/0Ch;
+     * the core loads AX = condition, BX = buttons, CX/DX = position,
+     * SI/DI = motion in mickeys). NULL / 0 = the core's defaults. */
+    void (*dos_setup)(struct Machine *m);
+    uint16_t mcb_first;
+    int env_paras;
+    const char *blaster;
+    void (*mouse_cb_regs)(struct Machine *m);
     void (*speaker_to_opl)(struct Machine *m, int pit);
     const GameView *view;               /* NULL: no high-resolution 3D view */
     /* a sound source of the game's own (music, effects) on a stream of its
