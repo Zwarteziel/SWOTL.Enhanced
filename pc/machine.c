@@ -43,7 +43,7 @@ static void pic_update(Machine *m) {
         if (m->pic_isr & (1 << irq)) break;
         if (pend & (1 << irq)) { ok = 1; break; }
     }
-    m->cpu.irq_pending = ok;
+    m->cpu.irq_pending = ok || m->mouse_cb_pending;
 }
 
 static void pic_raise(Machine *m, int irq) { m->pic_irr |= (uint8_t)(1 << irq); pic_update(m); }
@@ -57,9 +57,8 @@ static void pic_eoi(Machine *m) {
 static void deliver_irq(Machine *m) {
     CPU *c = &m->cpu;
     uint8_t pend = m->pic_irr & (uint8_t)~m->pic_imr;
-    if (!pend) return;
     if (!(c->fl & F_IF)) return;
-    for (int irq = 0; irq < 8; irq++) {
+    for (int irq = 0; irq < 8 && pend; irq++) {
         if (m->pic_isr & (1 << irq)) return; /* higher or equal priority in service */
         if (pend & (1 << irq)) {
             m->pic_irr &= (uint8_t)~(1 << irq);
@@ -69,6 +68,20 @@ static void deliver_irq(Machine *m) {
             return;
         }
     }
+    /* the game's mouse event handler (INT 33h/0Ch): called like an
+     * interrupt, through vector 74h (a ROM stub, see hle.c) */
+    if (m->mouse_cb_pending && !m->mouse_cb_busy) {
+        m->mouse_cb_busy = 1;
+        cpu_interrupt(c, 0x74);
+    }
+}
+
+/* a mouse event for the game's event handler, if it asked for this kind */
+static void mouse_event(Machine *m, uint16_t cond) {
+    if (!(m->mouse_cb_mask & cond) || !m->mouse_cb_seg) return;
+    m->mouse_cb_cond |= cond;
+    m->mouse_cb_pending = 1;
+    pic_update(m);
 }
 
 /* ------------------------------------------------------------------ PIT */
@@ -619,13 +632,16 @@ void machine_mouse_move(Machine *m, int dx, int dy) {
     m->mouse_x += dx; m->mouse_y += dy;
     m->mouse_mickey_x += dx * 2; m->mouse_mickey_y += dy * 2;
     mouse_clip(m);
+    if (dx || dy) mouse_event(m, 1);
 }
 void machine_mouse_abs(Machine *m, double fx, double fy) {
     int nx = m->mouse_minx + (int)(fx * (m->mouse_maxx - m->mouse_minx + 1));
     int ny = m->mouse_miny + (int)(fy * (m->mouse_maxy - m->mouse_miny + 1));
     m->mouse_mickey_x += (nx - m->mouse_x) * 2; m->mouse_mickey_y += (ny - m->mouse_y) * 2;
+    int moved = nx != m->mouse_x || ny != m->mouse_y;
     m->mouse_x = nx; m->mouse_y = ny;
     mouse_clip(m);
+    if (moved) mouse_event(m, 1);
 }
 int machine_mouse_visible(Machine *m) {
     if (!m->mouse_click_once) return m->mouse_phys;
@@ -650,12 +666,14 @@ void machine_mouse_buttons(Machine *m, int buttons) {
         if (!(buttons & bit)) m->mouse_shown_btn &= ~bit;
     }
     m->mouse_phys = buttons;
+    uint16_t cond = 0;
     for (int b = 0; b < 3; b++) {
         int was = (m->mouse_buttons >> b) & 1, now = (buttons >> b) & 1;
-        if (!was && now) { m->mouse_press_cnt[b]++; m->mouse_press_x[b] = m->mouse_x; m->mouse_press_y[b] = m->mouse_y; }
-        if (was && !now) { m->mouse_rel_cnt[b]++; m->mouse_rel_x[b] = m->mouse_x; m->mouse_rel_y[b] = m->mouse_y; }
+        if (!was && now) { m->mouse_press_cnt[b]++; m->mouse_press_x[b] = m->mouse_x; m->mouse_press_y[b] = m->mouse_y; cond |= (uint16_t)(2 << (b * 2)); }
+        if (was && !now) { m->mouse_rel_cnt[b]++; m->mouse_rel_x[b] = m->mouse_x; m->mouse_rel_y[b] = m->mouse_y; cond |= (uint16_t)(4 << (b * 2)); }
     }
     m->mouse_buttons = buttons;
+    if (cond) mouse_event(m, cond);
 }
 void machine_joystick_menu(Machine *m, int on) {
     if (on && !m->joy_menu_taps) { m->jm_dir[0] = m->jm_dir[1] = 0; m->jm_left = 0; m->jm_axis[0] = m->jm_axis[1] = 0; }
@@ -1165,6 +1183,7 @@ Machine *machine_create(const char *gamedir, const char *exe, const char *args) 
     sn_reset(m);
     hle_init(m);
     vga_set_mode(m, 3, 1);
+    if (GAME.dos_setup) GAME.dos_setup(m);
     if (hle_load_program(m, exe, args) != 0) {
         machine_destroy(m);
         return NULL;
@@ -1258,7 +1277,7 @@ void machine_set_audio_rate(Machine *m, int rate) {
 
 void machine_destroy(Machine *m) {
     if (!m) return;
-    for (int i = 0; i < MAX_FILES; i++) if (m->files[i]) fclose(m->files[i]);
+    hle_destroy(m);
     if (m->hires) GAME.view->destroy(m->hires);
     free(m->vram);
     free(m->mem);

@@ -6,8 +6,33 @@
 #include <stdio.h>
 #include "cpu.h"
 #include "../third_party/opl3.h"
+#include "iso9660.h"
 
 #define MAX_FILES 40
+#define MAX_PROCS 8            /* programs started with EXEC, nested */
+#define EMS_PAGES 512          /* 8 MB of expanded memory (when switched on) */
+#define EMS_HANDLES 64
+#define EMS_FRAME 0xE000       /* page frame segment */
+
+/* an open DOS file: on the host, on the CD image or a character device */
+typedef struct {
+    int used, iso_entry;      /* iso_entry >= 0: a file on the CD */
+    FILE *f;
+    uint32_t pos;             /* position for CD files */
+    uint16_t owner;           /* PSP of the program that opened it */
+    int refs;
+    int device;               /* 1 = character device (EMMXXXX0, NUL, CON, MSCD001) */
+    int cow;                  /* opened for writing but read from the game folder: copied to the overlay on the first write */
+    char name[160];           /* canonical, e.g. "C:\\SAVE\\GAME1.DAT" */
+    char dosname[160];        /* the name as the program gave it (for GAME.file_event) */
+} DosFile;
+
+/* a program that started another with EXEC */
+typedef struct {
+    uint16_t psp;
+    uint16_t ret_ss, ret_sp;  /* its stack inside the EXEC call */
+    uint16_t regs[8], ds, es; /* its registers, restored when the child ends (as DOS 5 does) */
+} Proc;
 #define AUDIO_RING 32768
 
 
@@ -141,20 +166,42 @@ typedef struct Machine {
     double spk_lp;           /* low-pass filter state of that speaker */
     double run_target_us;    /* where machine_run should have ended (see there) */
 
-    /* DOS */
-    FILE *files[MAX_FILES];
-    char filenames[MAX_FILES][260];
+    /* DOS. Drive C: is the game folder (gamedir), optionally with an overlay
+     * folder on top that takes every write (GOG's cloud_saves); a CD image
+     * can be mounted as a drive (machine_mount_cd). */
+    DosFile files[MAX_FILES];
+    Proc procs[MAX_PROCS]; int nprocs;
+    uint16_t child_exit;      /* AX for INT 21h/4Dh */
     uint16_t psp_seg, env_seg;
     uint16_t dta_seg, dta_off;
-    char cwd[128];           /* DOS current dir, without drive, e.g. "" or "FE" */
+    char overlay[1024];
+    Iso iso; int have_iso;
+    int cd_drive;             /* 0 = A ... 3 = D */
+    int cur_drive;            /* 2 = C */
+    char cwd[26][128];        /* current directory per drive, without the drive or leading '\\', e.g. "" or "FE" */
     uint16_t last_error;
     uint8_t dos_ext_pending;  /* scan code owed after a 0 from INT 21h input */
     int exited, exit_code;
     /* find first/next */
     char find_pattern[260];
-    char find_dir[1024];
+    char find_dir[260];       /* canonical, on find_drive */
+    int find_drive;
     int find_index;
     uint8_t find_attr;
+    /* expanded memory (LIM EMS 4.0), when switched on (machine_enable_ems) */
+    int ems_on;
+    uint8_t *ems;                     /* EMS_PAGES * 16K */
+    int ems_owner[EMS_PAGES];         /* handle owning each page, -1 free */
+    int ems_handle_used[EMS_HANDLES];
+    int ems_handle_pages[EMS_HANDLES];
+    int *ems_handle_map[EMS_HANDLES]; /* logical page -> physical EMS page */
+    char ems_handle_name[EMS_HANDLES][8];
+    int ems_map[4];                   /* frame page -> EMS page (-1 = none) */
+    int ems_saved[EMS_HANDLES][4]; int ems_saved_valid[EMS_HANDLES];
+    /* mouse event handler set with INT 33h/0Ch or 14h; called like an
+     * interrupt (vector 74h, a ROM stub) */
+    uint16_t mouse_cb_mask, mouse_cb_seg, mouse_cb_off;
+    int mouse_cb_pending, mouse_cb_busy; uint16_t mouse_cb_cond;
 
     /* stats */
     uint64_t int_count[256];
@@ -192,6 +239,13 @@ typedef struct Machine {
 } Machine;
 
 Machine *machine_create(const char *gamedir, const char *exe, const char *args);
+/* DOS set-up, for GAME.dos_setup (runs before the program is loaded):
+ * mount a CD image (.iso, .bin/.gog raw, .cue/.bdn) as drive 'drive' (3 = D:)
+ * with MSCDEX; an overlay folder over drive C: that takes every write;
+ * expanded memory (EMS 4.0, 8 MB, page frame at E000h). 0 = done. */
+int machine_mount_cd(Machine *m, const char *image, int drive);
+void machine_set_overlay(Machine *m, const char *dir);
+void machine_enable_ems(Machine *m);
 /* The time of day the DOS program sees, in seconds since 1970: the emulator's
  * clock, started at the real time when the machine was created (or at
  * LWAC_CLOCK, for repeatable tests). It runs at the emulated speed, so
