@@ -106,6 +106,11 @@ struct Hires {
     uint16_t *sbuf; size_t sbuf_size; /* ground in the renderer's sheared frame */
     uint64_t hidx_serial; int hidx_n;
     uint8_t skip[MAX_ITEMS];
+    /* ground shapes (by their first edge) whose redraw disagrees with the
+     * game's pixels, left out (see draw_ground) */
+    uint8_t pbad[MAX_EDGES];
+    /* game pixels under such a shape: shown as the game drew them */
+    uint8_t keep1[320 * VIEW_MAX]; uint16_t pid1[320 * VIEW_MAX];
     uint16_t bufseg[2];  /* the two 3D buffers the game alternates between */
     uint8_t wmap[320 * VIEW_MAX]; /* CPU write tracking map */
     uint16_t wtag[320 * VIEW_MAX]; /* scanline of each pixel the ground renderer wrote */
@@ -1107,7 +1112,8 @@ static void span_mark(const Target *t, int row, int x0, int x1, void *ctx) {
     for (int x = x0; x < x1; x++) { p->h->kind1[row * t->w + x] = p->kind; p->h->base1[row * t->w + x] = p->col; }
 }
 
-typedef struct { uint16_t *buf; uint8_t col; } SFillCtx;
+/* col: the shape's number in its ground pass (see draw_ground) */
+typedef struct { uint16_t *buf; uint16_t col; } SFillCtx;
 
 static void span_sfill(const Target *t, int row, int x0, int x1, void *ctx) {
     const SFillCtx *p = ctx;
@@ -1300,8 +1306,16 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
         if (!h->sbuf) { h->sbuf_size = 0; return; }
         h->sbuf_size = need;
     }
-    memset(h->sbuf, 0, need * sizeof *h->sbuf);
     Target ts = {NULL, sw, sh, s, sbot, NULL, NULL, NULL, 0, 0, NULL};
+    /* the colour of each shape, by its first edge */
+    static uint8_t pcol[MAX_EDGES];
+    static int pcov[MAX_EDGES], pok[MAX_EDGES];
+    if (mark) memset(h->pbad + it->first, 0, (size_t)n);
+    /* at the game's resolution (mark) the shapes are drawn twice: first to
+     * compare them with the game's pixels, then without the shapes that
+     * disagree */
+    for (int attempt = mark ? 0 : 1; attempt < 2; attempt++) {
+    memset(h->sbuf, 0, need * sizeof *h->sbuf);
     /* consecutive edges with the same polygon number form a polygon; pass 1
      * fills them exactly, pass 2 redoes the top scanlines like the game */
     int ktop = (int)it->vtop - 1;
@@ -1347,8 +1361,10 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
                 np++;
             }
         }
+        pcol[a0] = e[a0].col;
+        if (h->pbad[it->first + a0]) np = nh = 0;
         if (np >= 2 || nh) {
-            SFillCtx sc = {h->sbuf, e[a0].col};
+            SFillCtx sc = {h->sbuf, (uint16_t)a0};
             int thin;
             if (np >= 2) thin = shape_height(pe, np) < THIN_Y;
             else { /* only horizontal edges (and one more): thin if low */
@@ -1368,6 +1384,7 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
     }
     }
     /* onto the screen */
+    if (attempt == 0) { memset(pcov, 0, sizeof(int) * (size_t)n); memset(pok, 0, sizeof(int) * (size_t)n); }
     for (int r = 0; r < t->h; r++) {
         float R = (r + 0.5f) / s;
         for (int x = 0; x < t->w; x++) {
@@ -1375,9 +1392,16 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
             int iu = (int)floorf((u - umin) * s), rs = (int)floorf((sbot - v) * s);
             if (iu < 0 || iu >= sw || rs < 0 || rs >= sh) continue;
             uint16_t c = h->sbuf[(size_t)rs * sw + iu];
-            if (!c) continue;
-            uint8_t col = (uint8_t)(c - 1);
+            if (!c || c > n) continue;
+            uint8_t col = pcol[c - 1];
             int gi = (r / s) * (t->w / s) + x / s;
+            if (attempt == 0) {
+                /* where the renderer drew: does the shape have the game's
+                 * colour there (its colour plus the shading)? */
+                if (f->gok && f->gmask[gi]) { int d = f->gval[gi] - col; pcov[c - 1]++; pok[c - 1] += d >= 0 && d < 16; }
+                h->pid1[gi] = c;
+                continue;
+            }
             if (t->bgk && t->bgk[gi] == BG_HORIZON) { if (map_v(t->gm, X, R) >= t->vh) continue; }
             else if (t->gmask && !t->gmask[gi]) continue;
             if (mark) { h->kind1[gi] = 1; h->base1[gi] = col; }
@@ -1386,6 +1410,23 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
                 if (t->smap) t->smap[(size_t)r * t->w + x] = SRC_GROUND;
             }
         }
+    }
+    /* A shape that covers a fair area where the game shows mostly other
+     * colours is not where the game has it: the precise corners far
+     * outside the view (a field reaching to the horizon behind the camera,
+     * points millions of pixels away) can turn a sliver into half the
+     * screen, which then flashed in the colour of the sea or the sky over
+     * the ground from frame to frame. Such a shape is left out, and the
+     * game's own pixels show there. */
+    if (attempt == 0) {
+        int any = 0;
+        for (int i = 0; i < n; i++)
+            if (pcov[i] >= 48 && pok[i] * 10 < pcov[i] * 3) { h->pbad[it->first + i] = 1; any = 1; }
+        if (any)
+            for (int gi = 0; gi < t->w * t->h; gi++)
+                if (h->pid1[gi] && h->pid1[gi] <= n && h->pbad[it->first + h->pid1[gi] - 1]) h->keep1[gi] = 1;
+        for (int gi = 0; gi < t->w * t->h; gi++) h->pid1[gi] = 0;
+    }
     }
 }
 
@@ -1580,6 +1621,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
     /* 1. coverage at the game's resolution */
     Target t1 = {NULL, W, vh, 1, f->bot, f->gmask, NULL, NULL, 0, 0, NULL};
     memset(h->kind1, 0, (size_t)W * vh);
+    memset(h->keep1, 0, (size_t)W * vh);
     draw_items(h, f, &t1, 1, NULL);
 
     /* 2. depth shading of the ground per row: the game adds 0..7 to the base
@@ -1777,6 +1819,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                 /* bare ground of the scanline here or of one the game pixel
                  * also touches (the game shades per scanline of its own) */
                 int bareish = g >= 0 && (g == bare1 || g == BARE(ground_row(v - dv)) || g == BARE(ground_row(v + dv)));
+                if (h->keep1[i] && !h->kind1[i]) continue; /* as the game drew it */
                 if (fabsf(d) < band) {
                     h->bgk1[i] = BG_HORIZON;
                     if (d < 0) h->bg1[i] = (uint8_t)bare;
@@ -1885,6 +1928,8 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                 float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4]));
                 if (v >= gvh - dv && (src[i] == skytab[ground_row(v - gshift)] || src[i] == skytab[ground_row(v - gshift - dv)] || src[i] == skytab[ground_row(v - gshift + dv)])) oth = 0;
             }
+            /* under a ground shape that was left out: the game's pixel */
+            if (h->keep1[i] && !h->kind1[i] && f->gok && f->gmask[i] && src[i] == f->gval[i]) { h->other1[i] = 1; continue; }
             /* still showing what the ground, line or polygon routine drew */
             if (f->lmask[i] && src[i] == f->lval[i]) oth = 0;
             else if (f->gok && f->gmask[i]) {
