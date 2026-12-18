@@ -1116,9 +1116,20 @@ static void fill_rows(const Target *t, const HEdge *e, int n, SFillCtx *sc, int 
  * the game's way: per scanline, everything it touches within the scanline's
  * band, with the ends at the higher resolution. */
 #define THIN_Y 1.5f
-static void fill_cons(const Target *t, const HEdge *e, int n, SFillCtx *sc, float voff, float ysh, int klo, int khi) {
+#define THIN_SPAN 4.f
+/* where the game's whole y lies in a scanline's band (measured) */
+#define CONS_Y 0.01f
+static void fill_cons(const Target *t, const HEdge *e0, int n, const HEdge *eh0, int nh, SFillCtx *sc, float voff, float ysh, int klo, int khi) {
+    /* the rows from the game's own (whole) y of the corners, so the shape
+     * gets the scanlines the game gave it; the sides keep the precise x */
+    HEdge e[64], eh[32];
+    if (n > 64) n = 64;
+    if (nh > 32) nh = 32;
+    for (int i = 0; i < n; i++) { e[i] = e0[i]; e[i].y1 = e0[i].iy1 + CONS_Y; e[i].y2 = e0[i].iy2 + CONS_Y; }
+    for (int i = 0; i < nh; i++) { eh[i] = eh0[i]; eh[i].y1 = eh0[i].iy1 + CONS_Y; eh[i].y2 = eh0[i].iy2 + CONS_Y; }
     float ymin = 1e9f, ymax = -1e9f;
     for (int i = 0; i < n; i++) { ymin = fminf(ymin, fminf(e[i].y1, e[i].y2)); ymax = fmaxf(ymax, fmaxf(e[i].y1, e[i].y2)); }
+    for (int i = 0; i < nh; i++) { ymin = fminf(ymin, fminf(eh[i].y1, eh[i].y2)); ymax = fmaxf(ymax, fmaxf(eh[i].y1, eh[i].y2)); }
     int kmin = (int)floorf(ymin - TOP_C - ysh - 0.5f), kmax = (int)ceilf(ymax - TOP_C - ysh + 0.5f);
     if (kmin < klo) kmin = klo;
     if (kmax > khi) kmax = khi;
@@ -1152,6 +1163,12 @@ static void fill_cons(const Target *t, const HEdge *e, int n, SFillCtx *sc, floa
             }
         }
         for (int i = 0; i + 1 < m && ni < 96; i += 2) { iv[ni][0] = xs[i]; iv[ni][1] = xs[i + 1]; ni++; }
+        /* the horizontal edges within the band */
+        for (int i = 0; i < nh && ni < 96; i++) {
+            float y = 0.5f * (eh[i].y1 + eh[i].y2);
+            if (y < ylo || y >= yhi) continue;
+            iv[ni][0] = fminf(eh[i].x1, eh[i].x2); iv[ni][1] = fmaxf(eh[i].x1, eh[i].x2); ni++;
+        }
         if (!ni) continue;
         float vlo = k + voff, vhi = vlo + 1.f;
         int r0 = (int)ceilf((t->bot - vhi) * t->s - 0.5f), r1 = (int)ceilf((t->bot - vlo) * t->s - 0.5f);
@@ -1178,7 +1195,9 @@ static float shape_height(const HEdge *e, int n) {
         ymn = fminf(ymn, fminf(e[i].y1, e[i].y2)); ymx = fmaxf(ymx, fmaxf(e[i].y1, e[i].y2));
         xmn = fminf(xmn, fminf(e[i].x1, e[i].x2)); xmx = fmaxf(xmx, fmaxf(e[i].x1, e[i].x2));
     }
-    if (ymx - ymn > 64.f || xmx - xmn > 4096.f) return 1e9f;
+    /* only shapes a few pixels high at most: a large shape whose even-odd
+     * area comes out small (an odd number of crossings) is not thin */
+    if (ymx - ymn > THIN_SPAN || xmx - xmn > 4096.f) return 1e9f;
     double area = 0;
     for (int k = 0; k < 32; k++) {
         float y = ymn + (k + 0.5f) * (ymx - ymn) / 32.f, xs[64]; int m = 0;
@@ -1256,12 +1275,18 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
         /* an edge that is there twice (a shared side of two parts of one
          * shape) cancels out in the game's even-odd fill; the precise
          * positions may differ a little, so drop both */
-        HEdge pe[64]; int np = 0;
+        HEdge pe[64], ph[32]; int np = 0, nh = 0;
         uint8_t gone[64] = {0};
         int cnt = k - a0 > 64 ? 64 : k - a0;
         for (int i = 0; i < cnt; i++) {
             const HEdge *a = &e[a0 + i];
-            if (gone[i] || a->iy1 == a->iy2) continue;
+            if (gone[i]) continue;
+            /* horizontal edges do not count in the even-odd fill, but they
+             * do mark where a thin shape ends (see fill_cons) */
+            if (a->iy1 == a->iy2) {
+                if (nh < 32) { ph[nh] = *a; ph[nh].x1 -= umin; ph[nh].x2 -= umin; nh++; }
+                continue;
+            }
             for (int j = i + 1; j < cnt; j++) {
                 const HEdge *b = &e[a0 + j];
                 if (gone[j]) continue;
@@ -1277,13 +1302,21 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
                 np++;
             }
         }
-        if (np >= 2) {
+        if (np >= 2 || nh) {
             SFillCtx sc = {h->sbuf, e[a0].col};
+            int thin;
+            if (np >= 2) thin = shape_height(pe, np) < THIN_Y;
+            else { /* only horizontal edges (and one more): thin if low */
+                float a = 1e9f, b = -1e9f;
+                for (int i = 0; i < np; i++) { a = fminf(a, fminf(pe[i].y1, pe[i].y2)); b = fmaxf(b, fmaxf(pe[i].y1, pe[i].y2)); }
+                for (int i = 0; i < nh; i++) { a = fminf(a, ph[i].y1); b = fmaxf(b, ph[i].y1); }
+                thin = b - a <= THIN_SPAN;
+            }
             if (pass == 0) {
-                if (shape_height(pe, np) < THIN_Y) fill_cons(&ts, pe, np, &sc, V_OFF - 0.5f + t->vshift, t->vshift, -100000, 100000);
+                if (thin) fill_cons(&ts, pe, np, ph, nh, &sc, V_OFF - 0.5f + t->vshift, t->vshift, -100000, 100000);
                 else fill_edges(&ts, pe, np, span_sfill, &sc);
             }
-            else if (shape_height(pe, np) < THIN_Y) fill_cons(&ts, pe, np, &sc, V_OFF - 0.5f + t->vshift, t->vshift, ktop - TOP_ROWS + 1, ktop);
+            else if (thin) fill_cons(&ts, pe, np, ph, nh, &sc, V_OFF - 0.5f + t->vshift, t->vshift, ktop - TOP_ROWS + 1, ktop);
             else fill_rows(&ts, pe, np, &sc, ktop - TOP_ROWS + 1, ktop, V_OFF - 0.5f + t->vshift, t->vshift);
         }
         a0 = k;
