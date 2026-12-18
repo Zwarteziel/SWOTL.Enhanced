@@ -1,6 +1,6 @@
 # SWOTL Enhanced
 
-Version 0.2.4
+Version 0.2.5
 
 Run **Secret Weapons of the Luftwaffe** (Lucasfilm Games, 1991) on modern Windows
 without installing DOSBox. You need your own copy of the original game files.
@@ -245,8 +245,8 @@ Limits of this first version:
   from the ground. The map and the menus are shown as before.
 - With ground detail off (Alt+G in the game) the plain ground and the horizon
   stay at the original resolution.
-- The redrawn view runs one game frame behind the cockpit instruments, so
-  that it never mixes old and new pixels.
+- The redrawn view shows a game frame once the game has copied it to the
+  screen completely, so that it never mixes old and new pixels.
 - It costs about 10% more CPU time for the emulation.
 
 ## Settings (`swotl-enhanced.ini`)

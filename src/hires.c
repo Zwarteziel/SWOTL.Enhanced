@@ -818,6 +818,32 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     }
 }
 
+/* The pending frame is completely on the screen once the present routine
+ * has returned (it copies the frame during the call): from then on it is
+ * used, with the mask of where the screen shows it. Using a frame while it
+ * is still being copied mixes old and new pixels; waiting for the next
+ * present call (as before) showed the redrawn view one game frame late. */
+static void promote(Hires *h, Machine *m) {
+    if (h->pend < 0) return;
+    HFrame *p = &h->fr[h->pend];
+    const uint8_t *vram = m->mem + 0xA0000;
+    if (h->ready >= 0) memcpy(h->vprev, h->fr[h->ready].vmask, sizeof h->vprev);
+    else memset(h->vprev, 0, sizeof h->vprev);
+    int same = 0;
+    for (int r = 0; r < p->vh; r++)
+        for (int x = 0; x < p->vw; x++) {
+            int i = r * p->vw + x;
+            p->vmask[i] = vram[(r + p->sy) * 320 + x + p->sx] == p->buf[i];
+            same += p->vmask[i];
+            if (!p->vmask[i]) { if (h->ndiff[i] < 65535) h->ndiff[i]++; }
+            else if (h->nsame[i] < 65535) h->nsame[i]++;
+        }
+    view_mask(h, p);
+    if (dbg_on()) fprintf(stderr, "[hires] promote: screen=frame %d of %d\n", same, p->vw * p->vh);
+    h->ready = h->pend;
+    h->pend = -1;
+}
+
 void hires_present(Hires *h, Machine *m, CPU *c) {
     HFrame *f = &h->fr[h->cur];
     uint32_t ss = (uint32_t)c->s[SS] << 4;
@@ -847,32 +873,8 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
         c->ret_sp = 0xFFFF;
         h->pw_rows = vh;
     }
-    /* The game copies a frame to the screen during its present call, so at
-     * the next present the previous frame is completely on the screen: only
-     * then it is used, with the mask of where the screen shows it. Using a
-     * frame while it is still being copied mixes old and new pixels. */
-    if (h->pend >= 0) {
-        HFrame *p = &h->fr[h->pend];
-        const uint8_t *vram = m->mem + 0xA0000;
-        if (h->ready >= 0) memcpy(h->vprev, h->fr[h->ready].vmask, sizeof h->vprev);
-        else memset(h->vprev, 0, sizeof h->vprev);
-        for (int r = 0; r < p->vh; r++)
-            for (int x = 0; x < p->vw; x++) {
-                int i = r * p->vw + x;
-                p->vmask[i] = vram[(r + p->sy) * 320 + x + p->sx] == p->buf[i];
-                if (!p->vmask[i]) { if (h->ndiff[i] < 65535) h->ndiff[i]++; }
-                else if (h->nsame[i] < 65535) h->nsame[i]++;
-            }
-        view_mask(h, p);
-        if (dbg_on()) {
-            int a1 = 0, a2 = 0, a3 = 0;
-            const uint8_t *cur = m->mem + ((uint32_t)seg << 4);
-            for (int i = 0; i < p->vw * p->vh; i++) { int j = (i / p->vw + p->sy) * 320 + i % p->vw + p->sx; a1 += p->vmask[i]; a2 += vram[j] == cur[i]; a3 += p->buf[i] == cur[i]; }
-            fprintf(stderr, "[hires] present %04X: screen=pending %d screen=new %d pending=new %d\n", seg, a1, a2, a3);
-        }
-        h->ready = h->pend;
-        h->pend = -1;
-    }
+    /* normally done when the previous present call returned */
+    promote(h, m);
     /* every view; the rear, up and shoulder views are narrower and placed
      * elsewhere on the screen */
     if (dbg_on()) fprintf(stderr, "[hires] present %04X ni=%d vw=%d vh=%d t=%.0f\n", seg, f->ni, vw, vh, m->time_us / 1000);
@@ -908,14 +910,15 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
 }
 
 void hires_present_done(Hires *h, Machine *m, CPU *c) {
-    (void)m;
-    if (!h->pw_rows || c->wt_map != h->pwmap) return;
-    c->wt_len = 0;
-    int n = 0;
-    for (int i = 0; i < 320 * h->pw_rows; i++)
-        if (h->pwmap[i] && i % 320 < h->vacc_vw) { h->vacc[(i / 320) * h->vacc_vw + i % 320] = 1; n++; }
-    if (dbg_on()) fprintf(stderr, "[hires] present wrote %d pixels\n", n);
-    h->pw_rows = 0;
+    if (h->pw_rows && c->wt_map == h->pwmap) {
+        c->wt_len = 0;
+        int n = 0;
+        for (int i = 0; i < 320 * h->pw_rows; i++)
+            if (h->pwmap[i] && i % 320 < h->vacc_vw) { h->vacc[(i / 320) * h->vacc_vw + i % 320] = 1; n++; }
+        if (dbg_on()) fprintf(stderr, "[hires] present wrote %d pixels\n", n);
+        h->pw_rows = 0;
+    }
+    promote(h, m);
 }
 
 void hires_debug(Hires *h, Machine *m, FILE *out) {
