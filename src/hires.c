@@ -32,6 +32,9 @@
 /* default shift of the game's lines (see line_learn) */
 #define LINE_OX 0.5f
 #define LINE_OY 1.0f
+/* and of its object polygons (houses, towers; see poly_learn) */
+#define POLY_OX 0.1f
+#define POLY_OY 1.1f
 
 enum { IT_GROUND, IT_LINE, IT_POLY };
 
@@ -72,6 +75,7 @@ typedef struct {
     /* where the game's lines lie relative to the projected points (see
      * line_shift), as used for this frame */
     float lox, loy;
+    float pox, poy;      /* the same for object polygons (see poly_learn) */
 } HFrame;
 
 typedef struct { int32_t x, y; float fx, fy; uint32_t gen; } HSlot;
@@ -141,6 +145,9 @@ struct Hires {
     /* the game's lines relative to the projected points: least squares
      * sums (see line_shift) and the result */
     double lsum[5]; float lox, loy;
+    /* the object polygons relative to the projected points: sums of the
+     * offsets of their pixels' centre (see poly_learn) and the result */
+    double psum[3]; float pox, poy;
     int vacc_vh, vacc_vw, vacc_off, pw_rows;
     int vw;              /* width of the 3D view while capturing ([2583]) */
     uint16_t wseg; int wrows;
@@ -184,6 +191,7 @@ Hires *hires_create(void) {
     h->ready = h->pend = -1;
     h->line_item = -1;
     h->lox = LINE_OX; h->loy = LINE_OY;
+    h->pox = POLY_OX; h->poy = POLY_OY;
     h->gen = 1;
     h->pending_poly = h->pending_line = -1;
     h->gitem = -1;
@@ -444,6 +452,34 @@ static void line_learn(Hires *h, const HVert *a, const HVert *b, float bot) {
             S[0] += nx * nx; S[1] += nx * ny; S[2] += ny * ny; S[3] += nx * r; S[4] += ny * r;
         }
 }
+/* The object polygons (houses, towers, bridges) the game draws lie about a
+ * pixel higher than the polygon through the precise points, filled at
+ * pixel centres (measured: 0.1 pixel right, 1.1 up). Redrawn without that
+ * shift, a house came out a pixel low, and the game's outline lines along
+ * its roof (which do get the line shift) ran a pixel above the roof,
+ * flickering as the rounding changed. Learned like the line shift: the
+ * centre of the pixels the game wrote against the centre of the polygon. */
+static void poly_learn(Hires *h, const HFrame *f, const HItem *it, float bot) {
+    double wx = 0, wy = 0, px = 0, py = 0; int wn = 0, pn = 0;
+    const HVert *v = &f->verts[it->first];
+    for (int y = h->ly0; y <= h->ly1; y++)
+        for (int x = h->lx0; x <= h->lx1; x++) {
+            float X = x + 0.5f, Y = bot - (y + 0.5f);
+            if (h->wmap[(y - h->ly0) * h->vw + x]) { wx += X; wy += Y; wn++; }
+            int in = 0;
+            for (int i = 0, j = it->n - 1; i < it->n; j = i++)
+                if ((v[i].y > Y) != (v[j].y > Y) && X < (v[j].x - v[i].x) * (Y - v[i].y) / (v[j].y - v[i].y) + v[i].x) in = !in;
+            if (in) { px += X; py += Y; pn++; }
+        }
+    /* a polygon partly hidden or clipped by the game has its pixels'
+     * centre elsewhere: only shapes drawn about whole */
+    if (wn < 12 || pn < 12 || wn > pn * 3 / 2 + 4 || pn > wn * 3 / 2 + 4) return;
+    float dx = (float)(wx / wn - px / pn), dy = (float)(wy / wn - py / pn);
+    if (fabsf(dx) > 2.f || fabsf(dy) > 2.5f) return;
+    double w = wn < pn ? wn : pn;
+    h->psum[0] += w * dx; h->psum[1] += w * dy; h->psum[2] += w;
+}
+
 /* once per frame: the shift from the sums, then let them fade */
 static void line_shift(Hires *h) {
     double *S = h->lsum, d = S[0] * S[2] - S[1] * S[1];
@@ -459,6 +495,8 @@ static void line_shift(Hires *h) {
         if (ox > -1.f && ox < 2.f) h->lox = ox;
     }
     for (int k = 0; k < 5; k++) S[k] *= 0.9;
+    if (h->psum[2] > 100) { h->pox = (float)(h->psum[0] / h->psum[2]); h->poy = (float)(h->psum[1] / h->psum[2]); }
+    for (int k = 0; k < 3; k++) h->psum[k] *= 0.9;
 }
 
 /* Which pixels of the 3D view the screen shows, as opposed to the cockpit
@@ -555,6 +593,7 @@ static void region_end(Hires *h, Machine *m, uint32_t ds, HFrame *f) {
             }
     }
     if (cnt && it->type == IT_LINE && tracked) line_learn(h, a, b, bot);
+    if (cnt && it->type == IT_POLY && tracked && it->col != 0xFF && !it->orient) poly_learn(h, f, it, bot);
     if (!cnt) it->col = 0xFF; /* not drawn at all */
     else if (it->type == IT_LINE) {
         /* the drawn part, half a pixel longer at both ends */
@@ -785,6 +824,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         f->verts[f->nv++] = (HVert){x1 + 1.f, y + 1.f};
         f->verts[f->nv++] = (HVert){x0, y + 1.f};
         it->col = (uint8_t)rw(mem, ds + 0x23D9);
+        it->orient = 1;
         region_start(h, m, ds, f, f->ni - 1);
         break;
     }
@@ -862,6 +902,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
         memset(h->ndiff, 0, sizeof h->ndiff); memset(h->nsame, 0, sizeof h->nsame);
         memset(h->island, 0, sizeof h->island);
         memset(h->lsum, 0, sizeof h->lsum); h->lox = LINE_OX; h->loy = LINE_OY;
+        memset(h->psum, 0, sizeof h->psum); h->pox = POLY_OX; h->poy = POLY_OY;
         h->vacc_vh = vh; h->vacc_vw = vw; h->vacc_off = off;
     }
     h->pw_rows = 0;
@@ -893,6 +934,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
         f->serial = ++h->serial;
         line_shift(h);
         f->lox = h->lox; f->loy = h->loy;
+        f->pox = h->pox; f->poy = h->poy;
         h->pend = h->cur;
         for (int k = 0; k < 3; k++) if (k != h->pend && k != h->ready) { h->cur = k; break; }
     }
@@ -1487,9 +1529,13 @@ static void draw_items(Hires *h, const HFrame *f, const Target *t, int mark, con
                 break;
             }
         } else {
-            const HVert *v = f->verts + it->first;
-            if (mark) { MarkCtx mc = {h, 3, it->col}; fill_poly(t, v, it->n, span_mark, &mc); }
-            else { PaintCtx pc = {it->col, SRC_POLY}; fill_poly(t, v, it->n, span_paint, &pc); }
+            HVert v[32];
+            int nv = it->n > 32 ? 32 : it->n;
+            /* orient 1: a far shape drawn as one span (7EB6), placed already */
+            float sx = it->orient ? 0.f : f->pox, sy = it->orient ? 0.f : f->poy;
+            for (int k = 0; k < nv; k++) v[k] = (HVert){f->verts[it->first + k].x + sx, f->verts[it->first + k].y + sy};
+            if (mark) { MarkCtx mc = {h, 3, it->col}; fill_poly(t, v, nv, span_mark, &mc); }
+            else { PaintCtx pc = {it->col, SRC_POLY}; fill_poly(t, v, nv, span_paint, &pc); }
         }
     }
 }
