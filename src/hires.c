@@ -1828,6 +1828,14 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                     int yy = r + dy, xx = x + dx;
                     if (yy >= 0 && yy < vh && xx >= 0 && xx < W && h->exp1[yy * W + xx] == src[i]) oth = 0;
                 }
+            /* the sky along the horizon: the game's band of its scanline
+             * (the lowest band is one pixel high, along the horizon; it is
+             * drawn at the precise horizon in step 5, not taken from the
+             * game's pixels) */
+            if (oth && skyok && (h->bgk1[i] == BG_HORIZON || h->bgk1[i] == BG_SKY)) {
+                float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4]));
+                if (v >= gvh - dv && (src[i] == skytab[ground_row(v - gshift)] || src[i] == skytab[ground_row(v - gshift - dv)] || src[i] == skytab[ground_row(v - gshift + dv)])) oth = 0;
+            }
             /* still showing what the ground, line or polygon routine drew */
             if (f->lmask[i] && src[i] == f->lval[i]) oth = 0;
             else if (f->gok && f->gmask[i]) {
