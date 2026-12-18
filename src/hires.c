@@ -29,6 +29,9 @@
 #define MAX_ITEMS 2048
 #define HASH_SIZE 4096
 #define VIEW_MAX 200
+/* default shift of the game's lines (see line_learn) */
+#define LINE_OX 0.5f
+#define LINE_OY 1.0f
 
 enum { IT_GROUND, IT_LINE, IT_POLY };
 
@@ -66,6 +69,9 @@ typedef struct {
     /* pixels of the 3D view the screen shows (not covered by the cockpit),
      * taken once the game has copied the whole frame to the screen */
     uint8_t vmask[320 * VIEW_MAX];
+    /* where the game's lines lie relative to the projected points (see
+     * line_shift), as used for this frame */
+    float lox, loy;
 } HFrame;
 
 typedef struct { int32_t x, y; float fx, fy; uint32_t gen; } HSlot;
@@ -124,8 +130,17 @@ struct Hires {
     /* pixels of the screen the game's present routine writes: the 3D view
      * (the cockpit is never written by it), collected over the frames */
     uint8_t pwmap[320 * VIEW_MAX], vacc[320 * VIEW_MAX];
-    /* pixels where the screen has differed from the 3D frame (cockpit) */
-    uint8_t nonview[320 * VIEW_MAX];
+    /* per pixel: in how many frames the screen differed from the 3D frame
+     * and in how many it was the same (cockpit or view, see view_mask) */
+    uint16_t ndiff[320 * VIEW_MAX], nsame[320 * VIEW_MAX];
+    /* pixels of the view that are a small island in the cockpit: the
+     * cockpit has the colour of the 3D frame there by chance (see
+     * view_mask) */
+    uint8_t island[320 * VIEW_MAX];
+    int isl_stack[320 * VIEW_MAX];
+    /* the game's lines relative to the projected points: least squares
+     * sums (see line_shift) and the result */
+    double lsum[5]; float lox, loy;
     int vacc_vh, vacc_vw, vacc_off, pw_rows;
     int vw;              /* width of the 3D view while capturing ([2583]) */
     uint16_t wseg; int wrows;
@@ -168,6 +183,7 @@ Hires *hires_create(void) {
     if (!h) return NULL;
     h->ready = h->pend = -1;
     h->line_item = -1;
+    h->lox = LINE_OX; h->loy = LINE_OY;
     h->gen = 1;
     h->pending_poly = h->pending_line = -1;
     h->gitem = -1;
@@ -407,6 +423,74 @@ static HItem *new_item(HFrame *f, int type) {
     return it;
 }
 
+/* Where the game's lines lie: the pixels of a line the game draws are, on
+ * average, a little to the right of and above the line through the precise
+ * projected points (measured: about 0.5 pixel in x from the rounding of the
+ * points, and 1 to 1.4 pixels in y, depending on the view). Drawn without
+ * that shift, a line came out up to a pixel beside the game's own, and
+ * where the game's pixels still showed the two made a ragged double line.
+ * The shift is learned per view from the pixels the game writes (least
+ * squares over all lines, slowly forgetting), so it stays smooth. */
+static void line_learn(Hires *h, const HVert *a, const HVert *b, float bot) {
+    float dx = b->x - a->x, dy = b->y - a->y, l2 = dx * dx + dy * dy;
+    if (l2 < 64.f) return;
+    float L = sqrtf(l2), nx = -dy / L, ny = dx / L;
+    double *S = h->lsum;
+    for (int y = h->ly0; y <= h->ly1; y++)
+        for (int x = h->lx0; x <= h->lx1; x++) {
+            if (!h->wmap[(y - h->ly0) * h->vw + x]) continue;
+            float r = nx * (x + 0.5f - a->x) + ny * (bot - (y + 0.5f) - a->y);
+            if (fabsf(r) > 3.f) continue; /* not this line's pixel */
+            S[0] += nx * nx; S[1] += nx * ny; S[2] += ny * ny; S[3] += nx * r; S[4] += ny * r;
+        }
+}
+/* once per frame: the shift from the sums, then let them fade */
+static void line_shift(Hires *h) {
+    double *S = h->lsum, d = S[0] * S[2] - S[1] * S[1];
+    /* enough lines in both directions; else one direction only */
+    if (d > 0.05 * (S[0] + S[2]) * (S[0] + S[2]) && S[0] + S[2] > 200) {
+        float ox = (float)((S[3] * S[2] - S[4] * S[1]) / d), oy = (float)((S[0] * S[4] - S[1] * S[3]) / d);
+        if (ox > -1.f && ox < 2.f && oy > -1.f && oy < 2.5f) { h->lox = ox; h->loy = oy; }
+    } else if (S[2] > 200 && S[2] > 4 * S[0]) {
+        float oy = (float)((S[4] - S[1] * h->lox) / S[2]);
+        if (oy > -1.f && oy < 2.5f) h->loy = oy;
+    } else if (S[0] > 200 && S[0] > 4 * S[2]) {
+        float ox = (float)((S[3] - S[1] * h->loy) / S[0]);
+        if (ox > -1.f && ox < 2.f) h->lox = ox;
+    }
+    for (int k = 0; k < 5; k++) S[k] *= 0.9;
+}
+
+/* Which pixels of the 3D view the screen shows, as opposed to the cockpit
+ * over it. A pixel where the screen has mostly differed from the 3D frame
+ * is cockpit; a single difference (the frame a view changes) is not
+ * enough. Where the cockpit happens to have the colour of the 3D frame (a
+ * black instrument over a black runway line), the pixel looks like view:
+ * such pixels form small islands that the present routine never writes,
+ * cut off from the rest of the view; they are left to the cockpit. */
+#define NONVIEW(h, i) ((h)->ndiff[i] > (h)->nsame[i] / 4 + 1)
+#define ISLAND_MAX 400
+static void view_mask(Hires *h, const HFrame *p) {
+    const int W = p->vw, H = p->vh, N = W * H;
+    uint8_t *mk = h->island; /* 0 = not view, 1 = view, not yet visited */
+    for (int i = 0; i < N; i++) mk[i] = (uint8_t)(h->vacc[i] || (!NONVIEW(h, i) && p->vmask[i]));
+    for (int i = 0; i < N; i++) {
+        if (mk[i] != 1) continue;
+        /* one connected part (4-neighbours): mark 2 while collecting */
+        int sp = 0, n = 0, acc = 0, top = 0;
+        h->isl_stack[sp++] = i; mk[i] = 2;
+        while (top < sp) {
+            int j = h->isl_stack[top++], x = j % W, y = j / W;
+            n++; acc |= h->vacc[j];
+            int nb[4] = {x > 0 ? j - 1 : -1, x < W - 1 ? j + 1 : -1, y > 0 ? j - W : -1, y < H - 1 ? j + W : -1};
+            for (int k = 0; k < 4; k++) if (nb[k] >= 0 && mk[nb[k]] == 1) { mk[nb[k]] = 2; h->isl_stack[sp++] = nb[k]; }
+        }
+        uint8_t v = (uint8_t)(n < ISLAND_MAX && !acc ? 3 : 4);
+        for (int k = 0; k < sp; k++) mk[h->isl_stack[k]] = v;
+    }
+    for (int i = 0; i < N; i++) mk[i] = mk[i] == 3;
+}
+
 /* Lines and object polygons: the game clips them, leaves out lines behind
  * the camera and polygons facing away. To know what it really drew, the CPU
  * marks every write to the rows the item can touch until the routine ends. */
@@ -470,6 +554,7 @@ static void region_end(Hires *h, Machine *m, uint32_t ds, HFrame *f) {
                 }
             }
     }
+    if (cnt && it->type == IT_LINE && tracked) line_learn(h, a, b, bot);
     if (!cnt) it->col = 0xFF; /* not drawn at all */
     else if (it->type == IT_LINE) {
         /* the drawn part, half a pixel longer at both ends */
@@ -746,7 +831,10 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
     int vok = vw >= 16 && vw <= 320 && vh > 8 && vh <= VIEW_MAX && sx + vw <= 320 && sy + vh <= 200;
     /* watch which screen pixels this present call writes */
     if (vw != h->vacc_vw || vh != h->vacc_vh || off != h->vacc_off) {
-        memset(h->vacc, 0, sizeof h->vacc); memset(h->nonview, 0, sizeof h->nonview);
+        memset(h->vacc, 0, sizeof h->vacc);
+        memset(h->ndiff, 0, sizeof h->ndiff); memset(h->nsame, 0, sizeof h->nsame);
+        memset(h->island, 0, sizeof h->island);
+        memset(h->lsum, 0, sizeof h->lsum); h->lox = LINE_OX; h->loy = LINE_OY;
         h->vacc_vh = vh; h->vacc_vw = vw; h->vacc_off = off;
     }
     h->pw_rows = 0;
@@ -771,8 +859,10 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
             for (int x = 0; x < p->vw; x++) {
                 int i = r * p->vw + x;
                 p->vmask[i] = vram[(r + p->sy) * 320 + x + p->sx] == p->buf[i];
-                if (!p->vmask[i]) h->nonview[i] = 1;
+                if (!p->vmask[i]) { if (h->ndiff[i] < 65535) h->ndiff[i]++; }
+                else if (h->nsame[i] < 65535) h->nsame[i]++;
             }
+        view_mask(h, p);
         if (dbg_on()) {
             int a1 = 0, a2 = 0, a3 = 0;
             const uint8_t *cur = m->mem + ((uint32_t)seg << 4);
@@ -798,6 +888,8 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
         f->bot = bot + 1.5f;
         f->time_us = m->time_us;
         f->serial = ++h->serial;
+        line_shift(h);
+        f->lox = h->lox; f->loy = h->loy;
         h->pend = h->cur;
         for (int k = 0; k < 3; k++) if (k != h->pend && k != h->ready) { h->cur = k; break; }
     }
@@ -1189,8 +1281,8 @@ static void hold_strip(Hires *h, uint8_t *hidx, const uint8_t *hsrc, int HW, int
 /* the part of a line the game drew (see 9122) */
 static void line_ends(const HFrame *f, const HItem *it, HVert *a, HVert *b) {
     const HVert *v = f->verts + it->first;
-    *a = (HVert){v[0].x + it->t0 * (v[1].x - v[0].x), v[0].y + it->t0 * (v[1].y - v[0].y)};
-    *b = (HVert){v[0].x + it->t1 * (v[1].x - v[0].x), v[0].y + it->t1 * (v[1].y - v[0].y)};
+    *a = (HVert){v[0].x + it->t0 * (v[1].x - v[0].x) + f->lox, v[0].y + it->t0 * (v[1].y - v[0].y) + f->loy};
+    *b = (HVert){v[0].x + it->t1 * (v[1].x - v[0].x) + f->lox, v[0].y + it->t1 * (v[1].y - v[0].y) + f->loy};
 }
 
 /* lines of a road pair closer than this are filled between (game pixels) */
@@ -1693,7 +1785,7 @@ screen:;
             int i3 = inside ? y * W + x : 0;
             /* part of the 3D view: written by the game's present routine at
              * some time, or never seen different from the 3D frame */
-            int view = inside && (h->vacc[i3] || (!h->nonview[i3] && f->vmask[i3]));
+            int view = inside && !h->island[i3] && (h->vacc[i3] || (!NONVIEW(h, i3) && f->vmask[i3]));
             if (view && (v == src[i3] || v == nxt[i3])) {
                 for (int yy = 0; yy < n; yy++) {
                     const uint8_t *hi = h->hidx + (size_t)(y * n + yy) * HW + x * n;
