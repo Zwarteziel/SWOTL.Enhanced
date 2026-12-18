@@ -659,6 +659,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         e->ix1 = x1; e->iy1 = y1; e->ix2 = x2; e->iy2 = y2;
         e->col = (uint8_t)rw(mem, ds + 0x23D9);
         e->ord = rw(mem, ds + 0x252F);
+
         break;
     }
     case 0x7B09: {
@@ -1106,6 +1107,97 @@ static void fill_rows(const Target *t, const HEdge *e, int n, SFillCtx *sc, int 
     }
 }
 
+/* Thin shapes far away (rivers, field edges, roads as polygons): the game's
+ * renderer gives each scanline a span from the leftmost to the rightmost
+ * point where the shape's edges pass through that scanline, so a sliver a
+ * fraction of a pixel high still fills whole scanlines, over all of its
+ * length. Drawn exactly, such a sliver is a hairline or vanishes, and far
+ * rivers and lakes disappeared. A shape thinner than THIN_Y pixels is drawn
+ * the game's way: per scanline, everything it touches within the scanline's
+ * band, with the ends at the higher resolution. */
+#define THIN_Y 1.5f
+static void fill_cons(const Target *t, const HEdge *e, int n, SFillCtx *sc, float voff, float ysh, int klo, int khi) {
+    float ymin = 1e9f, ymax = -1e9f;
+    for (int i = 0; i < n; i++) { ymin = fminf(ymin, fminf(e[i].y1, e[i].y2)); ymax = fmaxf(ymax, fmaxf(e[i].y1, e[i].y2)); }
+    int kmin = (int)floorf(ymin - TOP_C - ysh - 0.5f), kmax = (int)ceilf(ymax - TOP_C - ysh + 0.5f);
+    if (kmin < klo) kmin = klo;
+    if (kmax > khi) kmax = khi;
+    for (int k = kmin; k <= kmax; k++) {
+        float ylo = k + TOP_C + ysh - 0.5f, yhi = ylo + 1.f;
+        float iv[96][2]; int ni = 0;
+        /* each edge's part within the band */
+        for (int i = 0; i < n && ni < 64; i++) {
+            float y1 = e[i].y1, y2 = e[i].y2, x1 = e[i].x1, x2 = e[i].x2;
+            if (fmaxf(y1, y2) < ylo || fminf(y1, y2) >= yhi) continue;
+            float xa, xb;
+            if (fabsf(y2 - y1) < 1e-6f) { xa = x1; xb = x2; }
+            else {
+                float ta = (ylo - y1) / (y2 - y1), tb = (yhi - y1) / (y2 - y1);
+                if (ta > tb) { float q = ta; ta = tb; tb = q; }
+                if (ta < 0.f) ta = 0.f;
+                if (tb > 1.f) tb = 1.f;
+                xa = x1 + ta * (x2 - x1); xb = x1 + tb * (x2 - x1);
+            }
+            iv[ni][0] = fminf(xa, xb); iv[ni][1] = fmaxf(xa, xb); ni++;
+        }
+        /* and what lies between the edges, at the middle of the band */
+        float y = 0.5f * (ylo + yhi), xs[64]; int m = 0;
+        for (int i = 0; i < n && m < 64; i++) {
+            float y1 = e[i].y1, y2 = e[i].y2;
+            if ((y1 <= y && y < y2) || (y2 <= y && y < y1)) {
+                float x = e[i].x1 + (y - y1) * (e[i].x2 - e[i].x1) / (y2 - y1);
+                int j = m++;
+                while (j > 0 && xs[j - 1] > x) { xs[j] = xs[j - 1]; j--; }
+                xs[j] = x;
+            }
+        }
+        for (int i = 0; i + 1 < m && ni < 96; i += 2) { iv[ni][0] = xs[i]; iv[ni][1] = xs[i + 1]; ni++; }
+        if (!ni) continue;
+        float vlo = k + voff, vhi = vlo + 1.f;
+        int r0 = (int)ceilf((t->bot - vhi) * t->s - 0.5f), r1 = (int)ceilf((t->bot - vlo) * t->s - 0.5f);
+        if (r0 < 0) r0 = 0;
+        if (r1 > t->h) r1 = t->h;
+        for (int r = r0; r < r1; r++)
+            for (int i = 0; i < ni; i++) {
+                /* at least the pixel the point is in */
+                float a = iv[i][0] * t->s - 0.5f, b = iv[i][1] * t->s - 0.5f;
+                if (b < 0 || a >= t->w) continue;
+                int x0 = a < 0 ? 0 : (int)ceilf(a), x1 = b >= t->w ? t->w : (int)ceilf(b);
+                if (x1 <= x0) x1 = x0 + 1;
+                if (x1 > t->w) x1 = t->w;
+                span_sfill(t, r, x0, x1, sc);
+            }
+    }
+}
+
+/* how high a shape is on average: its area (the even-odd spans at 32
+ * heights) over its width */
+static float shape_height(const HEdge *e, int n) {
+    float ymn = 1e9f, ymx = -1e9f, xmn = 1e9f, xmx = -1e9f;
+    for (int i = 0; i < n; i++) {
+        ymn = fminf(ymn, fminf(e[i].y1, e[i].y2)); ymx = fmaxf(ymx, fmaxf(e[i].y1, e[i].y2));
+        xmn = fminf(xmn, fminf(e[i].x1, e[i].x2)); xmx = fmaxf(xmx, fmaxf(e[i].x1, e[i].x2));
+    }
+    if (ymx - ymn > 64.f || xmx - xmn > 4096.f) return 1e9f;
+    double area = 0;
+    for (int k = 0; k < 32; k++) {
+        float y = ymn + (k + 0.5f) * (ymx - ymn) / 32.f, xs[64]; int m = 0;
+        for (int i = 0; i < n && m < 64; i++) {
+            float y1 = e[i].y1, y2 = e[i].y2;
+            if ((y1 <= y && y < y2) || (y2 <= y && y < y1)) {
+                float x = e[i].x1 + (y - y1) * (e[i].x2 - e[i].x1) / (y2 - y1);
+                int q = m++;
+                while (q > 0 && xs[q - 1] > x) { xs[q] = xs[q - 1]; q--; }
+                xs[q] = x;
+            }
+        }
+        for (int i = 0; i + 1 < m; i += 2) area += xs[i + 1] - xs[i];
+    }
+    area *= (ymx - ymn) / 32.f;
+    float w = xmx - xmn;
+    return w > 1e-3f ? (float)(area / w) : 0.f;
+}
+
 /* The scanline renderer fills the ground in its own frame (u along a
  * scanline, v the scanline; see 7621), and it ignores horizontal edges: its
  * edge lists only describe closed shapes in that sense. So the shapes are
@@ -1187,7 +1279,11 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
         }
         if (np >= 2) {
             SFillCtx sc = {h->sbuf, e[a0].col};
-            if (pass == 0) fill_edges(&ts, pe, np, span_sfill, &sc);
+            if (pass == 0) {
+                if (shape_height(pe, np) < THIN_Y) fill_cons(&ts, pe, np, &sc, V_OFF - 0.5f + t->vshift, t->vshift, -100000, 100000);
+                else fill_edges(&ts, pe, np, span_sfill, &sc);
+            }
+            else if (shape_height(pe, np) < THIN_Y) fill_cons(&ts, pe, np, &sc, V_OFF - 0.5f + t->vshift, t->vshift, ktop - TOP_ROWS + 1, ktop);
             else fill_rows(&ts, pe, np, &sc, ktop - TOP_ROWS + 1, ktop, V_OFF - 0.5f + t->vshift, t->vshift);
         }
         a0 = k;
