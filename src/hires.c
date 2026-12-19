@@ -1493,6 +1493,7 @@ static void stabilize(Hires *h, int which, int vt, int *tab, const int *cnt) {
  * horizon. Measured while pitching up and down: 3 pixels -23%, 8 pixels
  * with lines and kept pixels -48% of the flicker. */
 #define HOLD_D 8
+#define HOLD_KEPT 0xFFFE /* hold_cand: the colour now held is a kept pixel */
 static void hold_strip(Hires *h, uint8_t *hidx, const uint8_t *hsrc, int HW, int HH, int n, const float *gm, float hz) {
     int J = HOLD_D * n;
     size_t need = (size_t)HW * J;
@@ -1513,7 +1514,13 @@ static void hold_strip(Hires *h, uint8_t *hidx, const uint8_t *hsrc, int HW, int
             if (r < 0 || r >= HH) { h->hold_cand[c] = 0xFFFF; continue; }
             size_t i = (size_t)r * HW + x;
             int cur = hidx[i];
-            if (!h->hold_ok || (hsrc[i] == SRC_GAME || hsrc[i] == SRC_FILL)) { h->hold_col[c] = (uint8_t)cur; h->hold_cand[c] = 0xFFFF; continue; }
+            /* the game's own pixels at once, and also kept ones (an
+             * aircraft, an explosion, smoke): those move every frame, and
+             * held back they showed the band below the horizon through
+             * them; and once such a pixel is gone, what comes after it */
+            if (!h->hold_ok || hsrc[i] == SRC_GAME || hsrc[i] == SRC_FILL || hsrc[i] == SRC_KEPT || h->hold_cand[c] == HOLD_KEPT) {
+                h->hold_col[c] = (uint8_t)cur; h->hold_cand[c] = hsrc[i] == SRC_KEPT ? HOLD_KEPT : 0xFFFF; continue;
+            }
             if (cur == h->hold_col[c]) h->hold_cand[c] = 0xFFFF;
             else if (h->hold_cand[c] == cur) { h->hold_col[c] = (uint8_t)cur; h->hold_cand[c] = 0xFFFF; }
             else { h->hold_cand[c] = (uint16_t)cur; hidx[i] = h->hold_col[c]; }
