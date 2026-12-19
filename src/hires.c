@@ -1958,6 +1958,10 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         int k = h->kind1[i];
         h->exp1[i] = k == 0 ? h->bg1[i] : (uint8_t)(h->base1[i] + (k == 1 ? shade[GROW(i % W + 0.5f, i / W + 0.5f)] : 0));
     }
+    /* the colours along the horizon, counted (see below) */
+    static int hzc[256];
+    memset(hzc, 0, sizeof hzc);
+    for (int i = 0; i < W * vh; i++) if (h->bgk1[i] == BG_HORIZON && !h->kind1[i]) hzc[src[i]]++;
     for (int r = 0; r < vh; r++)
         for (int x = 0; x < W; x++) {
             int i = r * W + x, e = h->exp1[i], edge = 0;
@@ -1980,6 +1984,27 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             if (oth && skyok && (h->bgk1[i] == BG_HORIZON || h->bgk1[i] == BG_SKY)) {
                 float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4]));
                 if (v >= gvh - dv && (src[i] == skytab[ground_row(v - gshift)] || src[i] == skytab[ground_row(v - gshift - dv)] || src[i] == skytab[ground_row(v - gshift + dv)])) oth = 0;
+            }
+            /* along the horizon, above the ground the renderer drew: the
+             * band is redrawn at the precise horizon, so anything there
+             * that is neither sky nor bare ground is something on top (an
+             * aircraft, an explosion). The edge test above does not work
+             * here: the redraw has its sky/ground edge right in the band,
+             * and an aircraft crossing the horizon got a stripe of the
+             * band through it. */
+            if (skyok && h->bgk1[i] == BG_HORIZON && !h->kind1[i] && !f->gmask[i]) {
+                float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4])) + 1.f;
+                int c = src[i], bg = c == h->sky1[i];
+                for (int k = -1; k <= 1 && !bg; k++) {
+                    float vv = v + k * dv;
+                    if (c == skytab[ground_row(vv - gshift)] || c == skytab[ground_row(vv)] ||
+                        c == BARE(ground_row(vv - gshift)) || c == BARE(ground_row(vv))) bg = 1;
+                }
+                if (f->lmask[i] && c == f->lval[i]) bg = 1;
+                /* or one of the colours the game's horizon is made of (its
+                 * lines of haze and of the far ground): common all along it */
+                if (hzc[c] >= W / 4) bg = 1;
+                oth = !bg;
             }
             /* under a ground shape that was left out: the game's pixel */
             if (h->keep1[i] && !h->kind1[i] && f->gok && f->gmask[i] && src[i] == f->gval[i]) { h->other1[i] = 1; continue; }
