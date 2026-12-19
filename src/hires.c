@@ -80,6 +80,7 @@ typedef struct {
 
 typedef struct { int32_t x, y; float fx, fy; uint32_t gen; } HSlot;
 
+#define ST_N 256 /* rows kept by stabilize */
 struct Hires {
     int found;           /* 1 = routines found, -1 = not supported, 0 = not yet */
     uint16_t cs;
@@ -134,7 +135,7 @@ struct Hires {
     uint32_t pseq, cur_proj;
     /* the colour tables per scanline (shade, bare ground, sky), as last
      * used, relative to the game's horizon (see stabilize) */
-    int16_t st_prev[3][128], st_cand[3][128]; int st_ok[3];
+    int16_t st_prev[3][ST_N], st_cand[3][ST_N]; int st_ok[3];
     uint8_t vprev[320 * VIEW_MAX];   /* screen mask of the previous ready frame */
     /* pixels of the screen the game's present routine writes: the 3D view
      * (the cockpit is never written by it), collected over the frames */
@@ -1459,14 +1460,20 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
  * (the band of haze is one row wider or not), which made those rows
  * flicker. A row only changes once the new value is seen in two frames in
  * a row; rows are counted from the game's horizon vt, which they move
- * with. */
-static void stabilize(Hires *h, int which, int vt, int *tab) {
+ * with, from 64 above it down to the nearest ground (ST_N in all).
+ * Away from the horizon a row that many of the game's pixels agree on
+ * takes its new value at once: the bands of the distance shading move
+ * with the height and the pitch, and held back a frame they showed as
+ * stripes of the neighbouring shade across the fields. */
+#define STAB_SURE 16 /* pixels that make a row's value certain */
+#define STAB_NEAR 12 /* rows below the horizon that are always held */
+static void stabilize(Hires *h, int which, int vt, int *tab, const int *cnt) {
     int16_t *prev = h->st_prev[which], *cand = h->st_cand[which];
-    for (int d = 0; d < 128; d++) {
-        int g = vt - 64 + d + SHADE_OFF;
+    for (int d = 0; d < ST_N; d++) {
+        int g = vt - (ST_N - 64) + d + SHADE_OFF;
         if (g < 0 || g >= SHADE_N) continue;
         int cur = tab[g];
-        if (!h->st_ok[which]) { prev[d] = (int16_t)cur; cand[d] = -1; continue; }
+        if (!h->st_ok[which] || (cnt && cnt[g] >= STAB_SURE && g <= vt - STAB_NEAR + SHADE_OFF)) { prev[d] = (int16_t)cur; cand[d] = -1; continue; }
         if (cur == prev[d]) cand[d] = -1;
         else if (cand[d] == cur) { prev[d] = (int16_t)cur; cand[d] = -1; }
         else cand[d] = (int16_t)cur;
@@ -1670,11 +1677,13 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             int d = src[i] - h->base1[i];
             if (d >= 0 && d < 16) shc[GROW(x + 0.5f, r + 0.5f)][d]++;
         }
+    static int shn[SHADE_N], bshn[SHADE_N];
     for (int g = 0; g < SHADE_N; g++) {
         int best = -1;
         for (int d = 0; d < 16; d++) if (shc[g][d] && (best < 0 || shc[g][d] > shc[g][best])) best = d;
         have[g] = best >= 0;
         shade[g] = (int8_t)(best >= 0 ? best : 0);
+        shn[g] = best >= 0 ? shc[g][best] : 0;
     }
     for (int g = 0; g < SHADE_N; g++) if (!have[g]) {
         for (int d = 1; d < SHADE_N; d++) {
@@ -1702,6 +1711,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
      * just below the horizon */
     static int8_t bshade[SHADE_N];
     memcpy(bshade, shade, sizeof bshade);
+    memset(bshn, 0, sizeof bshn);
     if (f->gok && gbase >= 0) {
         memset(shc, 0, sizeof shc);
         for (int i = 0; i < W * vh; i++) {
@@ -1714,7 +1724,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             int best = -1;
             for (int d = 0; d < 16; d++) if (shc[g][d] && (best < 0 || shc[g][d] > shc[g][best])) best = d;
             have[g] = best >= 0;
-            if (best >= 0) bshade[g] = (int8_t)best;
+            if (best >= 0) { bshade[g] = (int8_t)best; bshn[g] = shc[g][best]; }
         }
         for (int g = 0; g < SHADE_N; g++) if (!have[g]) {
             for (int d = 1; d < SHADE_N; d++) {
@@ -1729,11 +1739,16 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         int vt = (int)gvtop;
         if (gfound) {
             for (int g = 0; g < SHADE_N; g++) tmp[g] = shade[g];
-            stabilize(h, 0, vt, tmp);
+            stabilize(h, 0, vt, tmp, shn);
             for (int g = 0; g < SHADE_N; g++) shade[g] = (int8_t)tmp[g];
-            for (int g = 0; g < SHADE_N; g++) tmp[g] = bshade[g];
-            stabilize(h, 1, vt, tmp);
-            for (int g = 0; g < SHADE_N; g++) bshade[g] = (int8_t)tmp[g];
+            /* the bare ground as colours, not as steps: the same colour can
+             * come out as base 109 + 6 in one frame and 108 + 7 in the
+             * next, and holding back the step alone gave a band of the
+             * wrong colour for a frame */
+            int boff = gbase >= 0 ? gbase : 0;
+            for (int g = 0; g < SHADE_N; g++) tmp[g] = boff + bshade[g];
+            stabilize(h, 1, vt, tmp, bshn);
+            for (int g = 0; g < SHADE_N; g++) bshade[g] = (int8_t)(tmp[g] - boff);
         }
     }
 
@@ -1911,7 +1926,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             if (skyok) {
                 static int tmp[SHADE_N];
                 for (int g = 0; g < SHADE_N; g++) tmp[g] = skytab[g];
-                stabilize(h, 2, (int)gvtop, tmp);
+                stabilize(h, 2, (int)gvtop, tmp, NULL);
                 for (int g = 0; g < SHADE_N; g++) skytab[g] = (uint8_t)tmp[g];
             }
             if (skyok)
