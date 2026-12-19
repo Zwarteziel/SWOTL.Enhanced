@@ -1383,6 +1383,29 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
         a0 = k;
     }
     }
+    /* Hairline cracks: where two shapes meet, or a shape becomes a sliver,
+     * the precise edges can leave a gap or a strip less than half a game
+     * pixel high between scanline-aligned neighbours of the same colour;
+     * the game's whole-pixel fill never has those. On the screen they were
+     * thin lines across the fields, parallel to the horizon, that came and
+     * went as the view moved. Such a strip takes the colour around it. */
+    if (s >= 2) {
+        int maxl = s / 2;
+        for (int iu = 0; iu < sw; iu++) {
+            int rs = 0;
+            while (rs < sh) {
+                uint16_t c = h->sbuf[(size_t)rs * sw + iu];
+                int re = rs + 1;
+                while (re < sh && h->sbuf[(size_t)re * sw + iu] == c) re++;
+                if (rs > 0 && re < sh && re - rs <= maxl) {
+                    uint16_t above = h->sbuf[(size_t)(rs - 1) * sw + iu], below = h->sbuf[(size_t)re * sw + iu];
+                    if (above && below && pcol[above - 1] == pcol[below - 1] && (!c || pcol[c - 1] != pcol[above - 1]))
+                        for (int k = rs; k < re; k++) h->sbuf[(size_t)k * sw + iu] = above;
+                }
+                rs = re;
+            }
+        }
+    }
     /* onto the screen */
     if (attempt == 0) { memset(pcov, 0, sizeof(int) * (size_t)n); memset(pok, 0, sizeof(int) * (size_t)n); }
     for (int r = 0; r < t->h; r++) {
@@ -1817,8 +1840,16 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                     else if (f->lmask[i] && src[i] == f->lval[i]) g = f->gval[i];
                 }
                 /* bare ground of the scanline here or of one the game pixel
-                 * also touches (the game shades per scanline of its own) */
-                int bareish = g >= 0 && (g == bare1 || g == BARE(ground_row(v - dv)) || g == BARE(ground_row(v + dv)));
+                 * also touches (the game shades per scanline of its own).
+                 * Also a shade of the bare ground one step off: near the
+                 * boundary of two shades the game's scanlines do not quite
+                 * follow the fitted frame, and such a pixel was kept as the
+                 * game drew it, a whole game pixel amid the redrawn bands;
+                 * along the boundary these made thin dashed lines across the
+                 * ground, flickering as the view turned or pitched. */
+                int gb0 = BARE(ground_row(v - dv - 1.f)), gb1 = BARE(ground_row(v + dv + 1.f));
+                int bareish = g >= 0 && (g == bare1 || g == BARE(ground_row(v - dv)) || g == BARE(ground_row(v + dv)) ||
+                                         (gbase >= 0 && g >= (gb0 < gb1 ? gb0 : gb1) && g <= (gb0 < gb1 ? gb1 : gb0) && g - gbase >= 0 && g - gbase < 16));
                 if (h->keep1[i] && !h->kind1[i]) continue; /* as the game drew it */
                 if (fabsf(d) < band) {
                     h->bgk1[i] = BG_HORIZON;
