@@ -18,7 +18,7 @@ handles the window, scaling, sound and gamepads.
 _Graphics_
 - **Display** Window or full screen, with the original 4:3 aspect ratio. Three scaling styles: *sharp*, *nearest* and *linear*.
 
-- **High res mode** An experimental high-res mode renders the ground etc. in 280x800 instead of 320x200. Janky, off by default.
+- **High res mode** An experimental high-res mode renders the ground, roads and buildings at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
 
 - **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
 
@@ -230,9 +230,10 @@ high-resolution view gets half the colour of where it comes from:
 itself changes its mind from frame to frame: a far field has a thin point one
 frame and not the next, a short road is drawn in one frame and not in the next.
 In a strip of 8 game pixels below the horizon, a pixel of the high-resolution
-view only changes when the change is still there in the next frame. That takes
-away most of this flicker; the price is that the strip runs one frame behind
-when something new appears in it. On by default, not saved.
+view only changes when the change is still there in the next frame. Pixels
+taken from the game's own picture (aircraft, explosions, smoke) are not held
+back. That takes away most of this flicker; the price is that the strip runs
+one frame behind when something new appears in it. On by default, not saved.
 
 Limits of this first version:
 - Only for the later release of the game (LucasArts Air Combat Classics). With
