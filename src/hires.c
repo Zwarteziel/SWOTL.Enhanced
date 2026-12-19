@@ -1493,6 +1493,7 @@ static void stabilize(Hires *h, int which, int vt, int *tab, const int *cnt) {
  * horizon. Measured while pitching up and down: 3 pixels -23%, 8 pixels
  * with lines and kept pixels -48% of the flicker. */
 #define HOLD_D 8
+#define HZ_KEEP 8.f /* game rows below the horizon judged by colour (step 4) */
 #define HOLD_KEPT 0xFFFE /* hold_cand: the colour now held is a kept pixel */
 static void hold_strip(Hires *h, uint8_t *hidx, const uint8_t *hsrc, int HW, int HH, int n, const float *gm, float hz) {
     int J = HOLD_D * n;
@@ -1969,13 +1970,28 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             if (x < W - 1 && h->exp1[i + 1] != e) edge = 1;
             if (r > 0 && h->exp1[i - W] != e) edge = 1;
             if (r < vh - 1 && h->exp1[i + W] != e) edge = 1;
-            int oth = src[i] != e && !edge;
+            /* close to the horizon the redraw has edges everywhere (its
+             * sky/ground edge, the thin far shapes) and an aircraft there
+             * would count as edge throughout: decided by colour instead
+             * (see below) */
+            int nearhz = 0;
+            if (skyok) {
+                float d = map_v(gm, x + 0.5f, r + 0.5f) - gvh;
+                nearhz = (d > -HZ_KEEP && d < 0.5f * (fabsf(gm[3]) + fabsf(gm[4])) + 2.5f) || h->bgk1[i] == BG_HORIZON;
+            }
+            /* in the band along the horizon (without a redrawn shape) the
+             * redraw's colour comes from the nearest game pixel in the row,
+             * which may itself belong to an aircraft: not compared there,
+             * and only redrawn shapes count as close by */
+            int hband = nearhz && h->bgk1[i] == BG_HORIZON && !h->kind1[i] && !f->gmask[i];
+            int oth = hband || (src[i] != e && (!edge || nearhz));
             /* a colour that the redraw has close by is a small difference in
              * where an edge falls, not something else */
             for (int dy = -2; dy <= 2 && oth; dy++)
                 for (int dx = -2; dx <= 2 && oth; dx++) {
                     int yy = r + dy, xx = x + dx;
-                    if (yy >= 0 && yy < vh && xx >= 0 && xx < W && h->exp1[yy * W + xx] == src[i]) oth = 0;
+                    if (yy >= 0 && yy < vh && xx >= 0 && xx < W && h->exp1[yy * W + xx] == src[i] &&
+                        !(hband && !h->kind1[yy * W + xx])) oth = 0;
                 }
             /* the sky along the horizon: the game's band of its scanline
              * (the lowest band is one pixel high, along the horizon; it is
@@ -1985,16 +2001,17 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                 float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4]));
                 if (v >= gvh - dv && (src[i] == skytab[ground_row(v - gshift)] || src[i] == skytab[ground_row(v - gshift - dv)] || src[i] == skytab[ground_row(v - gshift + dv)])) oth = 0;
             }
-            /* along the horizon, above the ground the renderer drew: the
-             * band is redrawn at the precise horizon, so anything there
-             * that is neither sky nor bare ground is something on top (an
-             * aircraft, an explosion). The edge test above does not work
-             * here: the redraw has its sky/ground edge right in the band,
-             * and an aircraft crossing the horizon got a stripe of the
-             * band through it. */
-            if (skyok && h->bgk1[i] == BG_HORIZON && !h->kind1[i] && !f->gmask[i]) {
+            /* close to the horizon, where the ground renderer did not draw:
+             * a pixel the redraw does not have is something on top (an
+             * aircraft, an explosion) unless it is a sky or bare-ground
+             * colour of its scanline, a line, or a colour common all along
+             * the horizon. The edge test above does not work here: the
+             * redraw has its sky/ground edge and its thin far shapes right
+             * there, and an aircraft crossing the horizon got a stripe of
+             * the band (or of the haze below it) through it. */
+            if (oth && nearhz && !f->gmask[i]) {
                 float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4])) + 1.f;
-                int c = src[i], bg = c == h->sky1[i];
+                int c = src[i], bg = 0;
                 for (int k = -1; k <= 1 && !bg; k++) {
                     float vv = v + k * dv;
                     if (c == skytab[ground_row(vv - gshift)] || c == skytab[ground_row(vv)] ||
@@ -2002,9 +2019,12 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                 }
                 if (f->lmask[i] && c == f->lval[i]) bg = 1;
                 /* or one of the colours the game's horizon is made of (its
-                 * lines of haze and of the far ground): common all along it */
-                if (hzc[c] >= W / 4) bg = 1;
-                oth = !bg;
+                 * lines of haze and of the far ground): in the band along
+                 * the horizon, over a third of its length at least (counted
+                 * in the band only: a bomber close by covers more than that
+                 * of the rows below it) */
+                if (hzc[c] >= W / 3) bg = 1;
+                if (bg) oth = 0;
             }
             /* under a ground shape that was left out: the game's pixel */
             if (h->keep1[i] && !h->kind1[i] && f->gok && f->gmask[i] && src[i] == f->gval[i]) { h->other1[i] = 1; continue; }
