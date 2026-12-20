@@ -16,9 +16,15 @@
  *         y32) at DS:arg0, count = arg2 >> 4; at 7BBF it is known to be drawn.
  *   8CEC  draws a line (roads) from vertex arg0 to arg0+1 of the list at
  *         DS:2445; colour in [252B] at 8D26.
- *   [2591] height of the 3D view in rows, [2593] row of y = 0 minus one. */
+ *   [2591] height of the 3D view in rows, [2593] row of y = 0 minus one.
+ *   6B9B  world -> camera (as in Their Finest Hour): camera position
+ *         [2276], [227A], [227E] (32 bit; inches, z up, the ground at 0),
+ *         matrix magnitudes [224E..225C] with sign words [225E..226C]; the
+ *         roll comes after the projection, C/S in [2270]/[226E] with signs
+ *         [2274]/[2272] (6667). Used for the ground dots. */
 #include "hires.h"
 #include "machine.h"
+#include "dots.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +82,9 @@ typedef struct {
      * line_shift), as used for this frame */
     float lox, loy;
     float pox, poy;      /* the same for object polygons (see poly_learn) */
+    /* the camera for the ground dots (see 6B9B): position, world -> camera
+     * (rows x, y up, depth), the roll and the centre of the projection */
+    int cam_ok; double cam[3], M[3][3]; double rc, rs, cxo, cyo;
 } HFrame;
 
 typedef struct { int32_t x, y; float fx, fy; uint32_t gen; } HSlot;
@@ -99,6 +108,8 @@ struct Hires {
     uint64_t serial;
     /* compose scratch; hidx holds the redrawn view of frame hidx_serial */
     uint8_t *hidx; size_t hidx_size;
+    uint8_t *dmask;      /* ground (and water if wanted) per hires pixel, for the ground dots */
+    int dots_ok;         /* the camera routine is where it is expected */
     /* where each pixel of hidx comes from (SRC_*), for the source view */
     uint8_t *hsrc;
     /* the strip just below the horizon as last shown, per column and
@@ -209,6 +220,7 @@ void hires_destroy(Hires *h) {
     if (!h) return;
     free(h->hidx);
     free(h->hsrc);
+    free(h->dmask);
     free(h->hold_col); free(h->hold_cand);
     free(h->sbuf);
     free(h);
@@ -243,6 +255,18 @@ int hires_scan(Hires *h, Machine *m, int in_3d) {
         if (!ok) continue;
         h->cs = (uint16_t)(base >> 4);
         h->found = 1;
+        {   /* the camera routine and the matrix (ground dots only) */
+            static const struct { uint16_t off; uint8_t len; uint8_t b[8]; } ds[] = {
+                {0x6B9B, 8, {0x2B, 0x1E, 0x76, 0x22, 0x1B, 0x06, 0x78, 0x22}},
+                {0x6551, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x56, 0x22}},
+                {0x65B0, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x4E, 0x22}},
+                {0x65E8, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x58, 0x22}},
+                {0x66DA, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x70, 0x22}},
+            };
+            h->dots_ok = 1;
+            for (size_t i = 0; i < sizeof ds / sizeof ds[0]; i++)
+                if (memcmp(m->mem + base + ds[i].off, ds[i].b, ds[i].len)) h->dots_ok = 0;
+        }
         attach(h, m);
         return 1;
     }
@@ -737,6 +761,22 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     }
     case 0x7621: {
         h->gitem = -1;
+        if (h->dots_ok && !rw(mem, ds + 0x25D0)) {
+            /* the camera of this frame, for the ground dots (orientation 0
+             * only: in the others the projection turns the picture) */
+#define CS_(o) ((int16_t)rw(mem, ds + (o)) < 0 ? -1.0 : 1.0)
+#define CM_(o) (rw(mem, ds + (o)) / 65536.0)
+            f->cam[0] = rd32(mem, ds + 0x2276); f->cam[1] = rd32(mem, ds + 0x227A); f->cam[2] = rd32(mem, ds + 0x227E);
+            f->M[0][0] = CM_(0x224E) * CS_(0x225E);  f->M[0][1] = -CM_(0x2250) * CS_(0x2260); f->M[0][2] = 0;
+            f->M[1][0] = -CM_(0x2258) * CS_(0x2268); f->M[1][1] = -CM_(0x225A) * CS_(0x226A); f->M[1][2] = CM_(0x2252) * CS_(0x2262);
+            f->M[2][0] = CM_(0x2256) * CS_(0x2266);  f->M[2][1] = CM_(0x225C) * CS_(0x226C);  f->M[2][2] = CM_(0x2254) * CS_(0x2264);
+            f->rc = CM_(0x2270) * CS_(0x2274); f->rs = CM_(0x226E) * CS_(0x2272);
+            f->cxo = (int16_t)rw(mem, ds + 0x2587) + (int16_t)rw(mem, ds + 0x2310);
+            f->cyo = -(double)(int16_t)rw(mem, ds + 0x2314) + (int16_t)rw(mem, ds + 0x2595) + (int16_t)rw(mem, ds + 0x2312);
+            f->cam_ok = 1;
+#undef CS_
+#undef CM_
+        }
         if (f->ne > h->pass_start) {
             HItem *it = new_item(f, IT_GROUND);
             /* The scanline renderer works in a frame of its own: the
@@ -946,6 +986,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
     }
     f = &h->fr[h->cur];
     f->ne = f->nv = f->ni = 0;
+    f->cam_ok = 0;
     f->vw = 0;
     f->gseg = 0;
     memset(f->lmask, 0, sizeof f->lmask);
@@ -1630,6 +1671,31 @@ static int dbg_why(const char *why, double a, double b) {
     return 0;
 }
 
+/* ground dots (pc/dots.h): points on the ground, projected as the game
+ * projects (6B9B, 6667) */
+typedef struct { const HFrame *f; int n; uint32_t *px; int stride, w, h; const uint8_t *mask; float dark; } DotCtx;
+static void dot_emit(void *v, double wx, double wy, double r, double alpha) {
+    DotCtx *d = v; const HFrame *f = d->f;
+    double dx = wx - f->cam[0], dy = wy - f->cam[1], dz = -f->cam[2];
+    double cx = f->M[0][0] * dx + f->M[0][1] * dy + f->M[0][2] * dz;
+    double cy = f->M[1][0] * dx + f->M[1][1] * dy + f->M[1][2] * dz;
+    double cz = f->M[2][0] * dx + f->M[2][1] * dy + f->M[2][2] * dz;
+    if (cz < 24) return;
+    double X = 180.0 * cx / cz, Y = 180.0 * cy / cz;
+    double gx = f->rc * X - f->rs * Y + f->cxo, gy = (f->rs * X + f->rc * Y) * (233.0 / 256) + f->cyo;
+    float hx = (float)(gx * d->n), hy = (float)((f->bot - gy) * d->n);
+    float rp = (float)(r * 180.0 / cz * d->n);
+    if (hx < -8 || hy < -8 || hx > d->w + 8 || hy > d->h + 8) return;
+    dots_disc(d->px, d->stride, d->w, d->h, d->mask, hx, hy, rp, (float)alpha, d->dark);
+}
+static void draw_dots(const HFrame *f, int n, int grid, uint32_t *px, int stride, int w, int h, const uint8_t *mask) {
+    DotsCfg c;
+    dots_defaults(&c, 1.0 / 12);   /* the world is in inches */
+    if (grid) c.jitter = 0;
+    DotCtx d = {f, n, px, stride, w, h, mask, c.dark};
+    dots_ground(&c, f->cam[0], f->cam[1], f->cam[2], dot_emit, &d);
+}
+
 int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
     if (!h || h->found <= 0 || h->ready < 0 || n < 2 || n > 8) return 0;
     if (m->vmode != 0x13 || m->planar) return dbg_why("mode", m->vmode, m->planar);
@@ -2047,7 +2113,9 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         h->hidx = malloc(need);
         free(h->hsrc);
         h->hsrc = malloc(need);
-        if (!h->hidx || !h->hsrc) { free(h->hidx); free(h->hsrc); h->hidx = h->hsrc = NULL; h->hidx_size = 0; h->hidx_serial = 0; return 0; }
+        free(h->dmask);
+        h->dmask = malloc(need);
+        if (!h->hidx || !h->hsrc || !h->dmask) { free(h->hidx); free(h->hsrc); free(h->dmask); h->hidx = h->hsrc = h->dmask = NULL; h->hidx_size = 0; h->hidx_serial = 0; return 0; }
         h->hidx_size = need;
     }
     for (int r = 0; r < HH; r++) {
@@ -2106,6 +2174,18 @@ screen:;
     const uint32_t *pal = m->palette_rgba;
     uint8_t mask = m->dac_mask;
     const size_t OW = (size_t)320 * n;
+    /* ground dots: which pixels of the view are ground (not water if the
+     * ini says so) */
+    int dots = m->ground_dots && h->dots_ok && f->cam_ok;
+    uint8_t water[256];
+    if (dots) {
+        memset(h->dmask, 0, (size_t)HW * HH);
+        for (int i = 0; i < 256; i++) {
+            uint32_t c = pal[i & mask];
+            int r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255;
+            water[i] = m->dots_no_sea && b > r + 40 && b > g + 30;
+        }
+    }
     for (int Y = 0; Y < 200; Y++) {
         for (int X = 0; X < 320; X++) {
             uint8_t v = vram[Y * 320 + X];
@@ -2120,6 +2200,15 @@ screen:;
                     const uint8_t *hi = h->hidx + (size_t)(y * n + yy) * HW + x * n;
                     uint32_t *oo = o + (size_t)yy * OW;
                     for (int xx = 0; xx < n; xx++) oo[xx] = pal[hi[xx] & mask];
+                    if (dots) {
+                        const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
+                        uint8_t *dm = h->dmask + (size_t)(y * n + yy) * HW + x * n;
+                        int gpx = f->gok && f->gmask[i3] && src[i3] == f->gval[i3];
+                        for (int xx = 0; xx < n; xx++) {
+                            int s = hs[xx];
+                            dm[xx] = (s == SRC_BARE || s == SRC_GROUND || ((s == SRC_GAME || s == SRC_FILL) && gpx)) && !water[hi[xx]];
+                        }
+                    }
                     if (m->hires_sources) {
                         /* source view: half the picture, half the colour of the source */
                         const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
@@ -2140,6 +2229,7 @@ screen:;
             }
         }
     }
+    if (dots) draw_dots(f, n, !m->dots_random, out + (size_t)sy * n * OW + (size_t)sx * n, (int)OW, HW, HH, h->dmask);
 #undef SCR
     return 1;
 }

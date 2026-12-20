@@ -1,6 +1,6 @@
 # SWOTL Enhanced
 
-Version 0.2.12
+Version 0.2.13
 
 Run **Secret Weapons of the Luftwaffe** (Lucasfilm Games, 1991) on modern Windows
 without installing DOSBox. You need your own copy of the original game files.
@@ -19,6 +19,7 @@ _Graphics_
 - **Display** Window or full screen, with the original 4:3 aspect ratio. Three scaling styles: *sharp*, *nearest* and *linear*.
 
 - **High res mode** An experimental high-res mode renders the ground, roads and buildings at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
+- **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They lie only on the ground and the sea, not on buildings or aircraft. Only with the high-resolution view; off by default (`ground_dots=1` in the ini file). They lie in a neat grid; `ground_dots_randomize=1` scatters them. `ground_dots_sea=0` keeps them off the sea and rivers.
 
 - **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
 

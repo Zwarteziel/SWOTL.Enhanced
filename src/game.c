@@ -141,4 +141,5 @@ const GameInfo GAME = {
                  "; the later release of the game (Air Combat Classics). With the CRT shader\n"
                  "; the picture goes through it as 400 lines, like the game on a VGA monitor.\n"
                  "; Ctrl+F4 switches between off and 4.\n",
+    .dots_help = "; Ground dots (an addition, not in the original): points fixed on the ground\n; that show your height above it when flying low. Only with the high-resolution\n; 3D view. 1 = on, 0 = off (default)\n",
 };
