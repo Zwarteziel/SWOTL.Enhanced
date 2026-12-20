@@ -21,7 +21,12 @@
  *         [2276], [227A], [227E] (32 bit; inches, z up, the ground at 0),
  *         matrix magnitudes [224E..225C] with sign words [225E..226C]; the
  *         roll comes after the projection, C/S in [2270]/[226E] with signs
- *         [2274]/[2272] (6667). Used for the ground dots. */
+ *         [2274]/[2272] (6667). Used for the ground dots.
+ *   03CD  draws an object from its shape data (aircraft; retf at 03FD);
+ *   A0C4  draws the sky (retf at A234 and A28F). With the renderer (7621),
+ *         the polygons (7B42, 7EB6) and the lines (8CEC) these draw every
+ *         pixel of the 3D buffer: the CPU notes for each pixel which of
+ *         them wrote it last (see owner tracking). */
 #include "hires.h"
 #include "machine.h"
 #include "dots.h"
@@ -85,7 +90,14 @@ typedef struct {
     /* the camera for the ground dots (see 6B9B): position, world -> camera
      * (rows x, y up, depth), the roll and the centre of the projection */
     int cam_ok; double cam[3], M[3][3]; double rc, rs, cxo, cyo;
+    /* which routine wrote each pixel last (OWN_*), own_ok = 0: not known */
+    uint16_t own[320 * VIEW_MAX]; int own_ok;
 } HFrame;
+
+/* owner tracking: the tag the CPU stores per pixel of the 3D buffer */
+enum { OWN_GROUND = 0x8001, OWN_POLY, OWN_SPAN, OWN_LINE, OWN_OBJECT, OWN_SKY };
+#define OWN_LO 0x40000u      /* the region tracked (both 3D buffers lie in it) */
+#define OWN_LEN 0x60000u
 
 typedef struct { int32_t x, y; float fx, fy; uint32_t gen; } HSlot;
 
@@ -110,6 +122,9 @@ struct Hires {
     uint8_t *hidx; size_t hidx_size;
     uint8_t *dmask;      /* ground (and water if wanted) per hires pixel, for the ground dots */
     int dots_ok;         /* the camera routine is where it is expected */
+    uint16_t *wo;        /* owner per byte of OWN_LO..+OWN_LEN (cpu.h wo_*) */
+    int wo_ok;           /* the object and sky routines are where they are expected */
+    uint16_t wo_stack[8]; int wo_sp;
     /* where each pixel of hidx comes from (SRC_*), for the source view */
     uint8_t *hsrc;
     /* the strip just below the horizon as last shown, per column and
@@ -200,7 +215,7 @@ static const struct { uint16_t off; uint8_t len; uint8_t b[12]; } sigs[] = {
     {0x8D38, 4, {0x8E, 0x06, 0x79, 0x25}},
     {0x7AF2, 11, {0xA3, 0x3A, 0x23, 0x40, 0xA3, 0x38, 0x23, 0x33, 0xD2, 0x03, 0x06}},
 };
-static const uint16_t bps[] = {0x7EB6, 0x663F, 0x8A8B, 0x8C6B, 0x7FB2, 0x7621, 0x7B42, 0x7BBF, 0x8CEC, 0x8D26, 0x769A, 0x9122, 0x7EB5, 0x7B09};
+static const uint16_t bps[] = {0x03CD, 0x03FD, 0xA0C4, 0xA234, 0xA28F, 0x7EB6, 0x663F, 0x8A8B, 0x8C6B, 0x7FB2, 0x7621, 0x7B42, 0x7BBF, 0x8CEC, 0x8D26, 0x769A, 0x9122, 0x7EB5, 0x7B09};
 
 Hires *hires_create(void) {
     Hires *h = calloc(1, sizeof *h);
@@ -221,6 +236,7 @@ void hires_destroy(Hires *h) {
     free(h->hidx);
     free(h->hsrc);
     free(h->dmask);
+    free(h->wo);
     free(h->hold_col); free(h->hold_cand);
     free(h->sbuf);
     free(h);
@@ -236,6 +252,11 @@ const char *hires_state(Hires *h) {
 static void attach(Hires *h, Machine *m) {
     m->cpu.bp_map = h->bpmap;
     m->cpu.bp_cs = h->cs;
+    if (h->wo_ok && !h->wo) h->wo = calloc(OWN_LEN, 2);
+    if (h->wo_ok && h->wo) {
+        m->cpu.wo_ip = h->wo; m->cpu.wo_lo = OWN_LO; m->cpu.wo_len = OWN_LEN; m->cpu.wo_cs = h->cs;
+        m->cpu.wo_tag = 0; h->wo_sp = 0;
+    }
 }
 
 int hires_scan(Hires *h, Machine *m, int in_3d) {
@@ -267,6 +288,18 @@ int hires_scan(Hires *h, Machine *m, int in_3d) {
             for (size_t i = 0; i < sizeof ds / sizeof ds[0]; i++)
                 if (memcmp(m->mem + base + ds[i].off, ds[i].b, ds[i].len)) h->dots_ok = 0;
         }
+        {   /* the object and sky routines (owner tracking) */
+            static const struct { uint16_t off; uint8_t len; uint8_t b[8]; } os[] = {
+                {0x03CD, 8, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x06}},
+                {0x03FD, 5, {0xCB, 0x26, 0x8A, 0x05, 0xF7}},
+                {0xA0C4, 8, {0x55, 0x8B, 0xEC, 0x56, 0x57, 0x2E, 0x8C, 0x1E}},
+                {0xA234, 4, {0xCB, 0x2E, 0x8B, 0x1E}},
+                {0xA28F, 4, {0xCB, 0x8E, 0x06, 0x79}},
+            };
+            h->wo_ok = 1;
+            for (size_t i = 0; i < sizeof os / sizeof os[0]; i++)
+                if (memcmp(m->mem + base + os[i].off, os[i].b, os[i].len)) h->wo_ok = 0;
+        }
         attach(h, m);
         return 1;
     }
@@ -281,6 +314,7 @@ void hires_detach(Hires *h, Machine *m) {
     m->cpu.sh_len = 0;
     m->cpu.wt_len = 0;
     m->cpu.wt_tag = NULL;
+    m->cpu.wo_len = 0; m->cpu.wo_tag = 0;
 }
 
 /* ------------------------------------------------------------- capture */
@@ -710,6 +744,21 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         h->vw = w >= 16 && w <= 320 ? w : 320;
         if (f->vw != h->vw) { if (f->ni || f->ne || f->nv) f->vw = -1; else f->vw = h->vw; } /* changed within the frame: not used */
     }
+    /* owner tracking: entering and leaving the drawing routines */
+    if (h->wo_ok && c->wo_len) {
+        uint16_t tag = 0; int leave = 0;
+        switch (c->ip) {
+        case 0x7621: tag = OWN_GROUND; break;
+        case 0x7B42: tag = OWN_POLY; break;
+        case 0x7EB6: tag = OWN_SPAN; break;
+        case 0x8CEC: tag = OWN_LINE; break;
+        case 0x03CD: tag = OWN_OBJECT; break;
+        case 0xA0C4: tag = OWN_SKY; break;
+        case 0x769A: case 0x7EB5: case 0x9122: case 0x03FD: case 0xA234: case 0xA28F: leave = 1; break;
+        }
+        if (tag) { if (h->wo_sp < 8) h->wo_stack[h->wo_sp++] = c->wo_tag; c->wo_tag = tag; }
+        else if (leave) c->wo_tag = h->wo_sp > 0 ? h->wo_stack[--h->wo_sp] : 0;
+    }
     switch (c->ip) {
     case 0x663F: case 0x8A8B: case 0x8C6B:
         rerun_projection(h, m, c);
@@ -970,6 +1019,11 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
      * and forth when a view or a turret turns away from the ground */
     if (h->found > 0 && vok && (f->vw == vw || (!f->vw && !f->ni)) && ((uint32_t)seg << 4) + (uint32_t)vw * vh < 0xA0000) {
         memcpy(f->buf, m->mem + ((uint32_t)seg << 4), (size_t)vw * vh);
+        f->own_ok = 0;
+        if (c->wo_len == OWN_LEN && h->wo && ((uint32_t)seg << 4) >= OWN_LO && ((uint32_t)seg << 4) + (uint32_t)vw * vh <= OWN_LO + OWN_LEN) {
+            memcpy(f->own, h->wo + (((uint32_t)seg << 4) - OWN_LO), (size_t)vw * vh * 2);
+            f->own_ok = 1;
+        }
         f->vw = vw; f->sx = sx; f->sy = sy;
         /* no record of the renderer's pixels: allow the ground everywhere */
         f->gok = f->gseg == seg;
@@ -2102,6 +2156,13 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                  * that, whatever its colour */
                 if (src[i] == f->gval[i]) oth = 0;
                 else oth = 1;
+            }
+            /* what the game drew over everything it does not let us
+             * redraw (aircraft, and anything not drawn by one of the
+             * known routines) is kept, whatever the guesses above say */
+            if (f->own_ok) {
+                uint16_t o = f->own[i];
+                if (o == OWN_OBJECT || o < OWN_GROUND || o > OWN_SKY) oth = 1;
             }
             h->other1[i] = (uint8_t)oth;
         }
