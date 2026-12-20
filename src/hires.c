@@ -123,6 +123,7 @@ struct Hires {
     /* compose scratch; hidx holds the redrawn view of frame hidx_serial */
     uint8_t *hidx; size_t hidx_size;
     uint8_t *dmask;      /* ground (and water if wanted) per hires pixel, for the ground dots */
+    uint8_t *bmask;      /* per hires pixel: ground shape with houses on it (no dots) */
     int dots_ok;         /* the camera routine is where it is expected */
     uint16_t *wo;        /* owner per byte of OWN_LO..+OWN_LEN (cpu.h wo_*) */
     int wo_ok;           /* the object and sky routines are where they are expected */
@@ -137,7 +138,7 @@ struct Hires {
     uint8_t skip[MAX_ITEMS];
     /* ground shapes (by their first edge) whose redraw disagrees with the
      * game's pixels, left out (see draw_ground) */
-    uint8_t pbad[MAX_EDGES], pcut[MAX_EDGES], pcutc[MAX_EDGES][2];
+    uint8_t pbad[MAX_EDGES], pcut[MAX_EDGES], pcutc[MAX_EDGES][2], pbuilt[MAX_EDGES];
     /* game pixels under such a shape: shown as the game drew them */
     uint8_t keep1[320 * VIEW_MAX]; uint16_t pid1[320 * VIEW_MAX];
     uint16_t bufseg[2];  /* the two 3D buffers the game alternates between */
@@ -237,7 +238,7 @@ void hires_destroy(Hires *h) {
     if (!h) return;
     free(h->hidx);
     free(h->hsrc);
-    free(h->dmask);
+    free(h->dmask); free(h->bmask);
     free(h->wo);
     free(h->hold_col); free(h->hold_cand);
     free(h->sbuf);
@@ -1463,7 +1464,35 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
     /* the colour of each shape, by its first edge */
     static uint8_t pcol[MAX_EDGES];
     static int pcov[MAX_EDGES], pok[MAX_EDGES], ptop[MAX_EDGES][2][2], pmaj[MAX_EDGES][2][2];
-    if (mark) { memset(h->pbad + it->first, 0, (size_t)n); memset(h->pcut + it->first, 0, (size_t)n); }
+    if (mark) {
+        memset(h->pbad + it->first, 0, (size_t)n); memset(h->pcut + it->first, 0, (size_t)n);
+        /* a shape with a house or building standing in it (the lowest
+         * corner of a redrawn object inside it): a village or a farm, no
+         * ground dots */
+        memset(h->pbuilt + it->first, 0, (size_t)n);
+        for (int a0 = 0; a0 < n;) {
+            int k = a0 + 1;
+            while (k < n && e[k].ord == e[a0].ord) k++;
+            for (int j = 0; j < f->ni && !h->pbuilt[it->first + a0]; j++) {
+                const HItem *o = &f->items[j];
+                if (o->type != IT_POLY || o->col == 0xFF) continue;
+                /* its lowest corner: where it stands (a roof can reach over
+                 * the field behind it on the screen) */
+                HVert p = f->verts[o->first];
+                for (unsigned q = 1; q < o->n; q++) if (f->verts[o->first + q].y < p.y) p = f->verts[o->first + q];
+                {
+                    int in = 0;
+                    for (int i = a0; i < k; i++) {
+                        const HEdge *g = &e[i];
+                        if ((g->y1 > p.y) != (g->y2 > p.y) &&
+                            p.x < g->x1 + (p.y - g->y1) * (g->x2 - g->x1) / (g->y2 - g->y1)) in ^= 1;
+                    }
+                    if (in) h->pbuilt[it->first + a0] = 1;
+                }
+            }
+            a0 = k;
+        }
+    }
     /* at the game's resolution (mark) the shapes are drawn twice: first to
      * compare them with the game's pixels, then without the shapes that
      * disagree */
@@ -1614,6 +1643,7 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
             if (mark) { h->kind1[gi] = 1; h->base1[gi] = col; }
             else {
                 t->dst[(size_t)r * t->w + x] = shade ? (uint8_t)(col + shade[ground_row(v - t->vshift)]) : col;
+                if (t->dst == h->hidx && h->bmask) h->bmask[(size_t)r * t->w + x] = h->pbuilt[it->first + c - 1];
                 if (t->smap) t->smap[(size_t)r * t->w + x] = SRC_GROUND;
             }
         }
@@ -2204,7 +2234,9 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         h->hsrc = malloc(need);
         free(h->dmask);
         h->dmask = malloc(need);
-        if (!h->hidx || !h->hsrc || !h->dmask) { free(h->hidx); free(h->hsrc); free(h->dmask); h->hidx = h->hsrc = h->dmask = NULL; h->hidx_size = 0; h->hidx_serial = 0; return 0; }
+        free(h->bmask);
+        h->bmask = malloc(need);
+        if (!h->hidx || !h->hsrc || !h->dmask || !h->bmask) { free(h->hidx); free(h->hsrc); free(h->dmask); free(h->bmask); h->hidx = h->hsrc = h->dmask = h->bmask = NULL; h->hidx_size = 0; h->hidx_serial = 0; return 0; }
         h->hidx_size = need;
     }
     for (int r = 0; r < HH; r++) {
@@ -2222,6 +2254,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         }
     }
     Target tn = {h->hidx, HW, HH, n, f->bot, f->gmask, precise ? h->bgk1 : NULL, gm, gvh, precise ? gshift : 0.f, h->hsrc};
+    memset(h->bmask, 0, need);
     draw_items(h, f, &tn, 0, shade);
     for (int r = 0; r < vh; r++)
         for (int x = 0; x < W; x++)
@@ -2297,8 +2330,10 @@ screen:;
                         const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
                         uint8_t *dm = h->dmask + (size_t)(y * n + yy) * HW + x * n;
                         int gpx = f->gok && f->gmask[i3] && src[i3] == f->gval[i3];
+                        const uint8_t *bm = h->bmask + (size_t)(y * n + yy) * HW + x * n;
                         for (int xx = 0; xx < n; xx++) {
                             int s = hs[xx];
+                            if (bm[xx] && s == SRC_GROUND) { dm[xx] = 0; continue; }
                             dm[xx] = (s == SRC_BARE || s == SRC_GROUND || ((s == SRC_GAME || s == SRC_FILL) && gpx)) && !water[hi[xx]];
                         }
                     }
