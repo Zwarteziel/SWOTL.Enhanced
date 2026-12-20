@@ -24,28 +24,36 @@ void dots_ground(const DotsCfg *c, double cx, double cy, double h, DotsEmit emit
     if (c->spacing <= 0 || c->range <= 0 || h >= c->alt_max) return;
     double ah = h < 0 ? 0 : h;
     double alt_a = ah < 0.75 * c->alt_max ? 1.0 : (c->alt_max - ah) / (0.25 * c->alt_max);
-    double s = c->spacing;
-    int64_t i0 = (int64_t)floor((cx - c->range) / s), i1 = (int64_t)ceil((cx + c->range) / s);
-    int64_t j0 = (int64_t)floor((cy - c->range) / s), j1 = (int64_t)ceil((cy + c->range) / s);
-    double jit = c->jitter * 0.5 * s;
-    for (int64_t i = i0; i <= i1; i++)
-        for (int64_t j = j0; j <= j1; j++) {
-            double px = i * s, py = j * s, d0 = hypot(px - cx, py - cy);
-            if (d0 > c->range + s) continue;
-            /* thinned out with the distance: every 2nd, then every 4th */
-            if (d0 > 0.3 * c->range && ((i | j) & 1)) continue;
-            if (d0 > 0.55 * c->range && ((i | j) & 3)) continue;
-            uint32_t r1 = hash2(i, j, 1), r2 = hash2(i, j, 2);
-            px += jit * ((r1 & 0xFFFF) / 32767.5 - 1.0);
-            py += jit * ((r2 & 0xFFFF) / 32767.5 - 1.0);
-            double dist = hypot(px - cx, py - cy);
-            if (dist > c->range) continue;
-            double a = dist < 0.6 * c->range ? 1.0 : (c->range - dist) / (0.4 * c->range);
-            a *= alt_a;
-            double slant = hypot(dist, ah);
-            double r = c->size * (slant >= c->full ? 1.0 : 0.25 + 0.75 * slant / c->full);
-            if (a > 0.01) emit(ctx, px, py, r, a);
-        }
+    /* the higher, the further away the ground in view begins: the range
+     * grows with the height (ten times it, up to four times c->range) */
+    double range = c->range;
+    if (10 * ah > range) range = 10 * ah < 4 * c->range ? 10 * ah : 4 * c->range;
+    double jit = c->jitter * 0.5 * c->spacing;
+    /* rings: every point of the grid near by, every 2nd further away, every
+     * 4th beyond (they lie close together on the screen), those points
+     * larger so they stay visible; each ring walked on its own grid */
+    static const double edge[4] = {0.0, 0.3, 0.55, 1.0};
+    for (int L = 0; L < 3; L++) {
+        int64_t step = (int64_t)1 << L;
+        double r0 = edge[L] * range, r1 = edge[L + 1] * range, s = c->spacing * (double)step;
+        int64_t i0 = (int64_t)floor((cx - r1) / s) * step, i1 = (int64_t)ceil((cx + r1) / s) * step;
+        int64_t j0 = (int64_t)floor((cy - r1) / s) * step, j1 = (int64_t)ceil((cy + r1) / s) * step;
+        for (int64_t i = i0; i <= i1; i += step)
+            for (int64_t j = j0; j <= j1; j += step) {
+                double px = (double)i * c->spacing, py = (double)j * c->spacing, d0 = hypot(px - cx, py - cy);
+                if (d0 < r0 || d0 >= r1) continue;   /* one ring per point, by its grid position */
+                uint32_t q1 = hash2(i, j, 1), q2 = hash2(i, j, 2);
+                px += jit * ((q1 & 0xFFFF) / 32767.5 - 1.0);
+                py += jit * ((q2 & 0xFFFF) / 32767.5 - 1.0);
+                double dist = hypot(px - cx, py - cy);
+                if (dist > range) continue;
+                double a = dist < 0.6 * range ? 1.0 : (range - dist) / (0.4 * range);
+                a *= alt_a;
+                double slant = hypot(dist, ah);
+                double r = c->size * (double)step * (slant >= c->full ? 1.0 : 0.25 + 0.75 * slant / c->full);
+                if (a > 0.01) emit(ctx, px, py, r, a);
+            }
+    }
 }
 
 void dots_disc(uint32_t *px, int stride, int w, int h, const uint8_t *mask,
