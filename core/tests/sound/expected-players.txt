@@ -1,0 +1,3 @@
+oplmus 8c07015fc29db6fd (2.00 s)
+mod 77c13d7d3122f583 (1 orders, 1 patterns, 7680 ms, heard)
+ogg d46b97170afa641f (22050 frames at 22050 Hz, 1 ch)

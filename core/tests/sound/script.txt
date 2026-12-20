@@ -1,0 +1,2 @@
+# the program runs by itself; a screenshot at the end
+9500 shot end

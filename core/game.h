@@ -54,6 +54,9 @@ typedef struct GameInfo {
     /* PAD_ACTION games: the ini comment lines for sound= ("; " in front of
      * each, "\n" after each); NULL = a short general one */
     const char *sound_help;
+    /* PAD_ACTION games where sound= is only on or off: written as on/off
+     * (else 1 is written as adlib) */
+    int sound_on_off;
     /* ini comment lines for mips= and for frame_rate= (each "; ...\n");
      * NULL = the core's, written for the flight games */
     const char *mips_help, *fps_help;
@@ -168,6 +171,10 @@ typedef struct GameInfo {
      * lightning); it may also recognise the screen from ci. NULL = none. */
     void (*palette)(struct Machine *m, uint32_t pal[16], const uint32_t *ci, int w, int h);
     const char *post_help;   /* ini comment for sky_bands= */
+    /* the profile draws ground dots (pc/dots.h) when Machine.ground_dots is
+     * on (ini ground_dots=1, an addition, off by default); the comment for
+     * that ini line, NULL = the game has none */
+    const char *dots_help;
     /* called when the game starts putting a finished frame on the screen
      * (the frame-present routine): to note state that belongs to that
      * frame, e.g. for post_render; NULL = none */
@@ -206,6 +213,50 @@ typedef struct GameInfo {
     int env_paras;
     const char *blaster;
     void (*mouse_cb_regs)(struct Machine *m);
+    /* sound of the game's own, mixed in step with the emulation: audio_mix
+     * adds n stereo frames to mix (once per block, after the MIDI synth);
+     * audio_frame adds to (or changes) each output frame before it is
+     * clipped. NULL = none. */
+    void (*audio_mix)(struct Machine *m, int32_t *mix, int n);
+    void (*audio_frame)(struct Machine *m, int *l, int *r);
+    /* program_loaded: a program was loaded (the first one, and each one
+     * started with EXEC), its file name without folder (e.g. "GAME.EXE")
+     * and its load segment (PSP + 10h). midi_filter: sees each MIDI message
+     * before the synthesizer, and may change it; 0 = leave it out.
+     * NULL = none. */
+    void (*program_loaded)(struct Machine *m, const char *name, uint16_t load_seg);
+    int (*midi_filter)(struct Machine *m, uint8_t *msg, int len);
+    /* scan_display: 1 = the picture is the monitor's (machine.c): the page
+     * shown is taken at the retrace and its lines are read in bands as the
+     * beam passes them, so a game that draws in the page being shown is
+     * seen as on a real PC (and nothing tears). display_band: after each
+     * band (lines y0..y1-1, band 1..bands) of the monitor's picture, with
+     * machine.disp_start the page it shows. render_over: draws over each
+     * finished picture (panels of the game profile's own). NULL / 0 = none. */
+    int scan_display;
+    void (*display_band)(struct Machine *m, int y0, int y1, int band, int bands);
+    void (*render_over)(struct Machine *m, uint32_t *rgba, int w, int h);
+    /* key_filter: each key of the emulated keyboard (XT scancode) before the
+     * game gets it; 1 = taken (the game does not see it). buttons_filter:
+     * the mouse buttons (bits 1 left, 2 right, 4 middle) before the driver
+     * sees them; returns the buttons the game gets. tick: in the run loop
+     * before each slice of emulation; 1 = stop this machine_run here.
+     * NULL = none. */
+    int (*key_filter)(struct Machine *m, int scancode, int ext, int down);
+    int (*buttons_filter)(struct Machine *m, int buttons);
+    int (*tick)(struct Machine *m);
+    /* 1 = the mouse's motion counters (mickeys) follow the position on the
+     * 320x200 screen, one per pixel, so that a game that moves its own
+     * pointer by them keeps it under the Windows pointer; the event handler
+     * of BloodNet's mouse code (also in Shadow Sorcerer) is recognised and
+     * gets the distance from its pointer to the Windows pointer. 0 = two
+     * mickeys per pixel of the driver's 640-wide range. */
+    int mouse_screen;
+    /* the time an I/O read and write take on the ISA bus, in microseconds
+     * (about 1 and 0.5 on a 386/486): games whose sound drivers wait for the
+     * AdLib by reading its status port need it, or the waits are too short
+     * for the chip (notes are not struck again). 0 = no time. */
+    double io_read_us, io_write_us;
     void (*speaker_to_opl)(struct Machine *m, int pit);
     const GameView *view;               /* NULL: no high-resolution 3D view */
     /* a sound source of the game's own (music, effects) on a stream of its
@@ -219,7 +270,9 @@ typedef struct GameInfo {
 enum { PAD_FLIGHT = 0, PAD_ACTION };
 
 /* GameInfo.file_event kinds */
-enum { FILE_OPENED = 1, FILE_CREATED, FILE_READ, FILE_WRITTEN };
+/* FILE_CLOSED: the last handle of a file closed; requested = bytes read
+ * from it in all, done = bytes written to it in all */
+enum { FILE_OPENED = 1, FILE_CREATED, FILE_READ, FILE_WRITTEN, FILE_CLOSED };
 
 /* A game's own sound source (GameInfo.audio). create runs once at start-up;
  * update runs in the main thread after every machine_run (to pass on what
