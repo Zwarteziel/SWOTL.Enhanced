@@ -1683,7 +1683,6 @@ static void stabilize(Hires *h, int which, int vt, int *tab, const int *cnt) {
  * horizon. Measured while pitching up and down: 3 pixels -23%, 8 pixels
  * with lines and kept pixels -48% of the flicker. */
 #define HOLD_D 8
-#define HZ_KEEP 8.f /* game rows below the horizon judged by colour (step 4) */
 #define HOLD_KEPT 0xFFFE /* hold_cand: the colour now held is a kept pixel */
 static void hold_strip(Hires *h, uint8_t *hidx, const uint8_t *hsrc, int HW, int HH, int n, const float *gm, float hz) {
     int J = HOLD_D * n;
@@ -2167,100 +2166,32 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         }
     }
 
-    /* 4. what the redraw gives at the game's resolution; pixels that differ
-     * (and are not on the border of a shape) were drawn by something else:
-     * aircraft, smoke, explosions. Those are kept from the game's picture. */
+    /* 4. what the redraw gives at the game's resolution, and which of the
+     * game's pixels are kept as they are (aircraft, smoke, explosions) */
     for (int i = 0; i < W * vh; i++) {
         int k = h->kind1[i];
         h->exp1[i] = k == 0 ? h->bg1[i] : (uint8_t)(h->base1[i] + (k == 1 ? shade[GROW(i % W + 0.5f, i / W + 0.5f)] : 0));
     }
-    /* the colours along the horizon, counted (see below) */
-    static int hzc[256];
-    memset(hzc, 0, sizeof hzc);
-    for (int i = 0; i < W * vh; i++) if (h->bgk1[i] == BG_HORIZON && !h->kind1[i]) hzc[src[i]]++;
-    for (int r = 0; r < vh; r++)
-        for (int x = 0; x < W; x++) {
-            int i = r * W + x, e = h->exp1[i], edge = 0;
-            if (x > 0 && h->exp1[i - 1] != e) edge = 1;
-            if (x < W - 1 && h->exp1[i + 1] != e) edge = 1;
-            if (r > 0 && h->exp1[i - W] != e) edge = 1;
-            if (r < vh - 1 && h->exp1[i + W] != e) edge = 1;
-            /* close to the horizon the redraw has edges everywhere (its
-             * sky/ground edge, the thin far shapes) and an aircraft there
-             * would count as edge throughout: decided by colour instead
-             * (see below) */
-            int nearhz = 0;
-            if (skyok) {
-                float d = map_v(gm, x + 0.5f, r + 0.5f) - gvh;
-                nearhz = (d > -HZ_KEEP && d < 0.5f * (fabsf(gm[3]) + fabsf(gm[4])) + 2.5f) || h->bgk1[i] == BG_HORIZON;
-            }
-            /* in the band along the horizon (without a redrawn shape) the
-             * redraw's colour comes from the nearest game pixel in the row,
-             * which may itself belong to an aircraft: not compared there,
-             * and only redrawn shapes count as close by */
-            int hband = nearhz && h->bgk1[i] == BG_HORIZON && !h->kind1[i] && !f->gmask[i];
-            int oth = hband || (src[i] != e && (!edge || nearhz));
-            /* a colour that the redraw has close by is a small difference in
-             * where an edge falls, not something else */
-            for (int dy = -2; dy <= 2 && oth; dy++)
-                for (int dx = -2; dx <= 2 && oth; dx++) {
-                    int yy = r + dy, xx = x + dx;
-                    if (yy >= 0 && yy < vh && xx >= 0 && xx < W && h->exp1[yy * W + xx] == src[i] &&
-                        !(hband && !h->kind1[yy * W + xx])) oth = 0;
-                }
-            /* the sky along the horizon: the game's band of its scanline
-             * (the lowest band is one pixel high, along the horizon; it is
-             * drawn at the precise horizon in step 5, not taken from the
-             * game's pixels) */
-            if (oth && skyok && (h->bgk1[i] == BG_HORIZON || h->bgk1[i] == BG_SKY)) {
-                float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4]));
-                if (v >= gvh - dv && (src[i] == skytab[ground_row(v - gshift)] || src[i] == skytab[ground_row(v - gshift - dv)] || src[i] == skytab[ground_row(v - gshift + dv)])) oth = 0;
-            }
-            /* close to the horizon, where the ground renderer did not draw:
-             * a pixel the redraw does not have is something on top (an
-             * aircraft, an explosion) unless it is a sky or bare-ground
-             * colour of its scanline, a line, or a colour common all along
-             * the horizon. The edge test above does not work here: the
-             * redraw has its sky/ground edge and its thin far shapes right
-             * there, and an aircraft crossing the horizon got a stripe of
-             * the band (or of the haze below it) through it. */
-            if (oth && nearhz && !f->gmask[i]) {
-                float v = map_v(gm, x + 0.5f, r + 0.5f), dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4])) + 1.f;
-                int c = src[i], bg = 0;
-                for (int k = -1; k <= 1 && !bg; k++) {
-                    float vv = v + k * dv;
-                    if (c == skytab[ground_row(vv - gshift)] || c == skytab[ground_row(vv)] ||
-                        c == BARE(ground_row(vv - gshift)) || c == BARE(ground_row(vv))) bg = 1;
-                }
-                if (f->lmask[i] && c == f->lval[i]) bg = 1;
-                /* or one of the colours the game's horizon is made of (its
-                 * lines of haze and of the far ground): in the band along
-                 * the horizon, over a third of its length at least (counted
-                 * in the band only: a bomber close by covers more than that
-                 * of the rows below it) */
-                if (hzc[c] >= W / 3) bg = 1;
-                if (bg) oth = 0;
-            }
-            /* under a ground shape that was left out: the game's pixel */
-            if (h->keep1[i] && !h->kind1[i] && f->gok && f->gmask[i] && src[i] == f->gval[i]) { h->other1[i] = 1; continue; }
-            /* still showing what the ground, line or polygon routine drew */
-            if (f->lmask[i] && src[i] == f->lval[i]) oth = 0;
-            else if (f->gok && f->gmask[i]) {
-                /* the ground renderer drew here, and something we do not
-                 * redraw (an aircraft, smoke) has drawn over it since: keep
-                 * that, whatever its colour */
-                if (src[i] == f->gval[i]) oth = 0;
-                else oth = 1;
-            }
-            /* what the game drew over everything it does not let us
-             * redraw (aircraft, and anything not drawn by one of the
-             * known routines) is kept, whatever the guesses above say */
-            if (f->own_ok) {
-                uint16_t o = f->own[i];
-                if (o < OWN_ITEM && (o == OWN_OBJECT || o < OWN_GROUND || o > OWN_SKY)) oth = 1;
-            }
-            h->other1[i] = (uint8_t)oth;
+    /* With the owner of each pixel known, that decides: kept is what a
+     * routine drew that is not redrawn (aircraft, smoke, explosions, a
+     * line or shape that is left out, anything unknown), and the ground
+     * under a ground shape that was left out. (This replaces the guesses
+     * by colour of 0.2.10-0.2.12, which gave the same picture.) Without
+     * it (a frame whose owners are not known) every pixel that differs
+     * from the redraw is kept. */
+    if (f->own_ok) {
+        for (int i = 0; i < W * vh; i++) {
+            uint16_t o = f->own[i];
+            int keep;
+            if (o >= OWN_ITEM) keep = o - OWN_ITEM >= (unsigned)f->ni || f->items[o - OWN_ITEM].col == 0xFF;
+            else if (o == OWN_GROUND) keep = !f->gok || !f->gmask[i] || src[i] != f->gval[i] ||
+                                             (h->keep1[i] && !h->kind1[i]);
+            else keep = o != OWN_SKY;
+            h->other1[i] = (uint8_t)keep;
         }
+    }
+    else
+        for (int i = 0; i < W * vh; i++) h->other1[i] = src[i] != h->exp1[i];
 
     /* 5. redraw at n times the resolution */
     size_t need = (size_t)HW * HH;
