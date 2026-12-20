@@ -51,9 +51,10 @@ void dots_ground(const DotsCfg *c, double cx, double cy, double h, DotsEmit emit
 void dots_disc(uint32_t *px, int stride, int w, int h, const uint8_t *mask,
                float x, float y, float r, float a, float dark) {
     if (r <= 0 || a <= 0) return;
-    /* a point smaller than a pixel: a pixel with less strength */
-    float rr = r < 0.6f ? 0.6f : r;
-    a *= r < 0.6f ? (r * r) / (0.36f) : 1.0f;
+    /* a point smaller than a pixel: still a pixel, a little weaker (far
+     * points would vanish otherwise, in a narrow view such as SWOTL's) */
+    float rr = r < 0.9f ? 0.9f : r;
+    if (r < 0.9f) a *= r > 0.45f ? sqrtf(r / 0.9f) : 0.7f;
     int x0 = (int)floorf(x - rr - 0.5f), x1 = (int)ceilf(x + rr + 0.5f);
     int y0 = (int)floorf(y - rr - 0.5f), y1 = (int)ceilf(y + rr + 0.5f);
     if (x0 < 0) x0 = 0;
