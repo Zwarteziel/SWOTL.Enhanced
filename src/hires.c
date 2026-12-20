@@ -2308,8 +2308,9 @@ screen:;
             water[i] = m->dots_no_sea && b > r + 40 && b > g + 30;
             /* the ground of towns, industry and airfields: grey (140-147)
              * and light green (148-155), where houses, sheds and runways
-             * stand; no dots there */
-            if (i >= 140 && i < 156) water[i] = 1;
+             * stand, and the dark green fields (124-131), where villages
+             * and farms lie too; no dots there */
+            if ((i >= 140 && i < 156) || (i >= 124 && i < 132)) water[i] = 1;
         }
     }
     for (int Y = 0; Y < 200; Y++) {
