@@ -815,9 +815,11 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     }
     case 0x7621: {
         h->gitem = -1;
-        if (h->dots_ok && !rw(mem, ds + 0x25D0)) {
-            /* the camera of this frame, for the ground dots (orientation 0
-             * only: in the others the projection turns the picture) */
+        if (h->dots_ok) {
+            /* the camera of this frame, for the ground dots. The roll is
+             * the full angle in every orientation ([25D0]: the renderer's
+             * own frame, which turns with the bank), so the dots are
+             * placed on the screen the same way in all of them. */
 #define CS_(o) ((int16_t)rw(mem, ds + (o)) < 0 ? -1.0 : 1.0)
 #define CM_(o) (rw(mem, ds + (o)) / 65536.0)
             f->cam[0] = rd32(mem, ds + 0x2276); f->cam[1] = rd32(mem, ds + 0x227A); f->cam[2] = rd32(mem, ds + 0x227E);
