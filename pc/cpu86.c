@@ -60,6 +60,7 @@ static inline uint16_t rw_code(CPU *c, uint16_t s, uint16_t o) {
 static inline void wb(CPU *c, uint16_t s, uint16_t o, uint8_t v) {
     uint32_t a = cpu_lin(c, s, o);
     if (a - c->sh_lo < c->sh_len) c->sh_hook(c->host, c, a);
+    if (a - c->wo_lo < c->wo_len) c->wo_ip[a - c->wo_lo] = c->wo_tag ? c->wo_tag : c->op_cs == c->wo_cs ? c->op_ip : 0xFFFF;
     uint32_t d = a - c->wt_lo;
     if (d < c->wt_len) {
         c->wt_map[d] = 1;
@@ -72,6 +73,8 @@ static inline void ww(CPU *c, uint16_t s, uint16_t o, uint16_t v) {
     uint32_t a = cpu_lin(c, s, o);
     if (a < 0x9FFFF && o != 0xFFFF) {
         if (a - c->sh_lo < c->sh_len) c->sh_hook(c->host, c, a);
+        if (a - c->wo_lo < c->wo_len) c->wo_ip[a - c->wo_lo] = c->wo_tag ? c->wo_tag : c->op_cs == c->wo_cs ? c->op_ip : 0xFFFF;
+        if (a + 1 - c->wo_lo < c->wo_len) c->wo_ip[a + 1 - c->wo_lo] = c->wo_tag ? c->wo_tag : c->op_cs == c->wo_cs ? c->op_ip : 0xFFFF;
         uint32_t d = a - c->wt_lo;
         if (d < c->wt_len) {
             c->wt_map[d] = 1;
