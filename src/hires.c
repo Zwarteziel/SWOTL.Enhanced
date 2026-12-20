@@ -137,7 +137,7 @@ struct Hires {
     uint8_t skip[MAX_ITEMS];
     /* ground shapes (by their first edge) whose redraw disagrees with the
      * game's pixels, left out (see draw_ground) */
-    uint8_t pbad[MAX_EDGES];
+    uint8_t pbad[MAX_EDGES], pcut[MAX_EDGES], pcutc[MAX_EDGES][2];
     /* game pixels under such a shape: shown as the game drew them */
     uint8_t keep1[320 * VIEW_MAX]; uint16_t pid1[320 * VIEW_MAX];
     uint16_t bufseg[2];  /* the two 3D buffers the game alternates between */
@@ -1275,6 +1275,10 @@ static void span_sfill(const Target *t, int row, int x0, int x1, void *ctx) {
  * they leave gaps that the game does not have (it fills them up to its
  * horizon), and the haze below would show through as a blue band. */
 #define TOP_ROWS 3
+/* the bare ground's colour along the horizon can lie up to 31 above its
+ * base: the game's far ground is a colour of its own (132 and on, while
+ * the bare ground nearer by is 108 and on) */
+#define BARE_D 32
 static float TOP_C = 1.0f;
 static void fill_rows(const Target *t, const HEdge *e, int n, SFillCtx *sc, int kmin, int kmax, float voff, float ysh) {
     float xs[64];
@@ -1456,8 +1460,8 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
     Target ts = {NULL, sw, sh, s, sbot, NULL, NULL, NULL, 0, 0, NULL};
     /* the colour of each shape, by its first edge */
     static uint8_t pcol[MAX_EDGES];
-    static int pcov[MAX_EDGES], pok[MAX_EDGES];
-    if (mark) memset(h->pbad + it->first, 0, (size_t)n);
+    static int pcov[MAX_EDGES], pok[MAX_EDGES], ptop[MAX_EDGES][2][2], pmaj[MAX_EDGES][2][2];
+    if (mark) { memset(h->pbad + it->first, 0, (size_t)n); memset(h->pcut + it->first, 0, (size_t)n); }
     /* at the game's resolution (mark) the shapes are drawn twice: first to
      * compare them with the game's pixels, then without the shapes that
      * disagree */
@@ -1554,7 +1558,7 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
         }
     }
     /* onto the screen */
-    if (attempt == 0) { memset(pcov, 0, sizeof(int) * (size_t)n); memset(pok, 0, sizeof(int) * (size_t)n); }
+    if (attempt == 0) { memset(pcov, 0, sizeof(int) * (size_t)n); memset(pok, 0, sizeof(int) * (size_t)n); memset(ptop, 0, sizeof ptop[0] * (size_t)n); memset(pmaj, 0, sizeof pmaj[0] * (size_t)n); }
     for (int r = 0; r < t->h; r++) {
         float R = (r + 0.5f) / s;
         for (int x = 0; x < t->w; x++) {
@@ -1565,10 +1569,41 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
             if (!c || c > n) continue;
             uint8_t col = pcol[c - 1];
             int gi = (r / s) * (t->w / s) + x / s;
+            int cut = h->pcut[it->first + c - 1], top = (int)it->vtop - 1 - (int)floorf(v - t->vshift);
+            if (attempt == 1 && cut && top < cut) {
+                /* cut off: the colour the game shows on that row */
+                if (mark) continue;
+                if (t->bgk && t->bgk[gi] == BG_HORIZON) { if (map_v(t->gm, X, R) >= t->vh) continue; }
+                else if (t->gmask && !t->gmask[gi]) continue;
+                t->dst[(size_t)r * t->w + x] = h->pcutc[it->first + c - 1][top < 0 ? 0 : top];
+                if (t->smap) t->smap[(size_t)r * t->w + x] = SRC_GROUND;
+                continue;
+            }
             if (attempt == 0) {
                 /* where the renderer drew: does the shape have the game's
-                 * colour there (its colour plus the shading)? */
-                if (f->gok && f->gmask[gi]) { int d = f->gval[gi] - col; pcov[c - 1]++; pok[c - 1] += d >= 0 && d < 16; }
+                 * colour there (its colour plus the shading)? The two top
+                 * rows of ground, along the game's horizon, count apart:
+                 * a field that reaches far beyond the horizon often ends a
+                 * row or two below it in the game, with the bare ground
+                 * (the haze) above it. Such a field counted as left out,
+                 * and showed as coarse blocks along the horizon; now it
+                 * is cut off there, and those rows take the colour the
+                 * game shows there, as bands that follow the horizon. */
+                if (f->gok && f->gmask[gi]) {
+                    int d = f->gval[gi] - col, ok = d >= 0 && d < 16;
+                    int top = (int)it->vtop - 1 - (int)floorf(v - t->vshift);
+                    if (top <= 1) {
+                        int k = top < 0 ? 0 : top;
+                        ptop[c - 1][k][ok]++;
+                        /* the colour the game shows there instead (by majority) */
+                        if (!ok) {
+                            int *mj = pmaj[c - 1][k];
+                            if (!mj[1]) { mj[0] = f->gval[gi]; mj[1] = 1; }
+                            else mj[1] += mj[0] == f->gval[gi] ? 1 : -1;
+                        }
+                    }
+                    else { pcov[c - 1]++; pok[c - 1] += ok; }
+                }
                 h->pid1[gi] = c;
                 continue;
             }
@@ -1591,7 +1626,16 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
     if (attempt == 0) {
         int any = 0;
         for (int i = 0; i < n; i++)
+        {
+            /* cut off at the top row, or the two top rows, where the game
+             * mostly shows something else there */
+            int cut = 0;
+            if (ptop[i][0][0] > ptop[i][0][1]) { cut = 1; if (ptop[i][1][0] > ptop[i][1][1]) cut = 2; }
+            for (int k = cut; k < 2; k++) { pcov[i] += ptop[i][k][0] + ptop[i][k][1]; pok[i] += ptop[i][k][1]; }
+            h->pcut[it->first + i] = (uint8_t)cut;
+            h->pcutc[it->first + i][0] = (uint8_t)pmaj[i][0][0]; h->pcutc[it->first + i][1] = (uint8_t)pmaj[i][1][0];
             if (pcov[i] >= 48 && pok[i] * 10 < pcov[i] * 3) { h->pbad[it->first + i] = 1; any = 1; }
+        }
         if (any)
             for (int gi = 0; gi < t->w * t->h; gi++)
                 if (h->pid1[gi] && h->pid1[gi] <= n && h->pbad[it->first + h->pid1[gi] - 1]) h->keep1[gi] = 1;
@@ -1846,7 +1890,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
     }
 #define GROW(x, row) ground_row(map_v(gm, (x), (row)))
     static int8_t shade[SHADE_N];
-    static int shc[SHADE_N][16];
+    static int shc[SHADE_N][BARE_D];
     int have[SHADE_N];
     memset(shc, 0, sizeof shc);
     for (int r = 0; r < vh; r++)
@@ -1897,11 +1941,11 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             if (!f->gmask[i] || src[i] != f->gval[i]) continue;
             int g = GROW(i % W + 0.5f, i / W + 0.5f);
             int d = src[i] - gbase;
-            if (!h->kind1[i] && d >= 0 && d < 16) shc[g][d]++;
+            if (!h->kind1[i] && d >= 0 && d < BARE_D) shc[g][d]++;
         }
         for (int g = 0; g < SHADE_N; g++) {
             int best = -1;
-            for (int d = 0; d < 16; d++) if (shc[g][d] && (best < 0 || shc[g][d] > shc[g][best])) best = d;
+            for (int d = 0; d < BARE_D; d++) if (shc[g][d] && (best < 0 || shc[g][d] > shc[g][best])) best = d;
             have[g] = best >= 0;
             if (best >= 0) { bshade[g] = (int8_t)best; bshn[g] = shc[g][best]; }
         }
