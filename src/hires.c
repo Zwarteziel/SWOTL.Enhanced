@@ -54,7 +54,7 @@ typedef struct { float x1, y1, x2, y2; int32_t ix1, iy1, ix2, iy2; uint16_t ord;
  * pointing down) to the renderer's frame: u = m0*x + m1*row + m2 (along a
  * scanline), v = m3*x + m4*row + m5 (the scanline, y up). vtop: its first
  * scanline, just below the horizon. col = 1: no mapping (left as drawn). */
-typedef struct { uint8_t type, col, orient; uint16_t n; uint32_t first; float t0, t1; float m[6], vtop, refx, refy; int16_t refix, refiy; } HItem;
+typedef struct { uint8_t type, col, orient, trk; uint16_t n; uint32_t first; float t0, t1; float m[6], vtop, refx, refy; int16_t refix, refiy; } HItem;
 typedef struct { float x, y; } HVert;
 
 typedef struct {
@@ -96,6 +96,8 @@ typedef struct {
 
 /* owner tracking: the tag the CPU stores per pixel of the 3D buffer */
 enum { OWN_GROUND = 0x8001, OWN_POLY, OWN_SPAN, OWN_LINE, OWN_OBJECT, OWN_SKY };
+/* a line or polygon item of the frame: OWN_ITEM + its number */
+#define OWN_ITEM 0xC000u
 #define OWN_LO 0x40000u      /* the region tracked (both 3D buffers lie in it) */
 #define OWN_LEN 0x60000u
 
@@ -658,7 +660,10 @@ static void region_end(Hires *h, Machine *m, uint32_t ds, HFrame *f) {
     }
     if (cnt && it->type == IT_LINE && tracked) line_learn(h, a, b, bot);
     if (cnt && it->type == IT_POLY && tracked && it->col != 0xFF && !it->orient) poly_learn(h, f, it, bot);
-    if (!cnt) it->col = 0xFF; /* not drawn at all */
+    /* not drawn at all; without the region (the CPU's write tracking was
+     * busy elsewhere) the owner of each pixel decides at the present */
+    it->trk = (uint8_t)(tracked && cnt);
+    if (!cnt && !(h->wo_ok && m->cpu.wo_len)) it->col = 0xFF;
     else if (it->type == IT_LINE) {
         /* the drawn part, half a pixel longer at both ends */
         float ext = 0.5f / sqrtf(l2);
@@ -893,6 +898,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         }
         it->col = 0xFF; /* not drawn unless confirmed */
         h->pending_poly = f->ni - 1;
+        if (h->wo_ok && c->wo_len) c->wo_tag = (uint16_t)(OWN_ITEM + f->ni - 1);
         region_start(h, m, ds, f, f->ni - 1);
         break;
     }
@@ -920,6 +926,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         f->verts[f->nv++] = (HVert){x0, y + 1.f};
         it->col = (uint8_t)rw(mem, ds + 0x23D9);
         it->orient = 1;
+        if (h->wo_ok && c->wo_len) c->wo_tag = (uint16_t)(OWN_ITEM + f->ni - 1);
         region_start(h, m, ds, f, f->ni - 1);
         break;
     }
@@ -939,6 +946,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         it->col = 0xFF;
         it->t0 = 0; it->t1 = 1;
         h->pending_line = f->ni - 1;
+        if (h->wo_ok && c->wo_len) c->wo_tag = (uint16_t)(OWN_ITEM + f->ni - 1);
         region_start(h, m, ds, f, f->ni - 1);
         break;
     }
@@ -950,6 +958,48 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         if (h->pending_line >= 0 && h->pending_line < f->ni) f->items[h->pending_line].col = (uint8_t)rw(mem, ds + 0x252B);
         h->pending_line = -1;
         break;
+    }
+}
+
+/* The pixels each line and polygon drew, from the owner of each pixel:
+ * also for those drawn while the CPU's write tracking (region_start) was
+ * busy elsewhere, or whose region missed their pixels; those counted as
+ * not drawn and stayed as the game drew them. Marks the pixels as known
+ * (lmask) and sets the drawn part of those lines; an item without any
+ * pixel was not drawn. */
+static void items_from_owner(HFrame *f, const uint8_t *buf, int vw, int vh, float bot) {
+    static uint32_t cnt[MAX_ITEMS];
+    static float t0[MAX_ITEMS], t1[MAX_ITEMS];
+    int ni = f->ni;
+    for (int k = 0; k < ni; k++) { cnt[k] = 0; t0[k] = 1e9f; t1[k] = -1e9f; }
+    for (int y = 0; y < vh; y++)
+        for (int x = 0; x < vw; x++) {
+            int i = y * vw + x;
+            uint32_t o = f->own[i];
+            if (o < OWN_ITEM || o - OWN_ITEM >= (uint32_t)ni) continue;
+            int k = (int)(o - OWN_ITEM);
+            HItem *it = &f->items[k];
+            cnt[k]++;
+            if (it->type == IT_LINE && !it->trk) {
+                const HVert *a = &f->verts[it->first], *b = a + 1;
+                float dx = b->x - a->x, dy = b->y - a->y, l2 = dx * dx + dy * dy;
+                if (l2 < 1e-6f) l2 = 1e-6f;
+                float t = ((x + 0.5f - a->x) * dx + (bot - (y + 0.5f) - a->y) * dy) / l2;
+                if (t < t0[k]) t0[k] = t;
+                if (t > t1[k]) t1[k] = t;
+            }
+            if (it->col != 0xFF) { f->lmask[i] = 1; f->lval[i] = buf[i]; }
+        }
+    for (int k = 0; k < ni; k++) {
+        HItem *it = &f->items[k];
+        if (it->trk || (it->type != IT_LINE && it->type != IT_POLY)) continue;
+        if (!cnt[k]) { it->col = 0xFF; continue; }
+        if (it->type == IT_LINE && it->col != 0xFF) {
+            const HVert *a = &f->verts[it->first], *b = a + 1;
+            float dx = b->x - a->x, dy = b->y - a->y, l2 = dx * dx + dy * dy;
+            float ext = 0.5f / sqrtf(l2 < 1e-6f ? 1e-6f : l2);
+            it->t0 = fmaxf(0.f, t0[k] - ext); it->t1 = fminf(1.f, t1[k] + ext);
+        }
     }
 }
 
@@ -1023,6 +1073,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
         if (c->wo_len == OWN_LEN && h->wo && ((uint32_t)seg << 4) >= OWN_LO && ((uint32_t)seg << 4) + (uint32_t)vw * vh <= OWN_LO + OWN_LEN) {
             memcpy(f->own, h->wo + (((uint32_t)seg << 4) - OWN_LO), (size_t)vw * vh * 2);
             f->own_ok = 1;
+            items_from_owner(f, m->mem + ((uint32_t)seg << 4), vw, vh, bot + 1.5f);
         }
         f->vw = vw; f->sx = sx; f->sy = sy;
         /* no record of the renderer's pixels: allow the ground everywhere */
@@ -2162,7 +2213,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
              * known routines) is kept, whatever the guesses above say */
             if (f->own_ok) {
                 uint16_t o = f->own[i];
-                if (o == OWN_OBJECT || o < OWN_GROUND || o > OWN_SKY) oth = 1;
+                if (o < OWN_ITEM && (o == OWN_OBJECT || o < OWN_GROUND || o > OWN_SKY)) oth = 1;
             }
             h->other1[i] = (uint8_t)oth;
         }
