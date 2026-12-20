@@ -2264,7 +2264,7 @@ screen:;
     uint8_t mask = m->dac_mask;
     const size_t OW = (size_t)320 * n;
     /* ground dots: which pixels of the view are ground (not water if the
-     * ini says so) */
+     * ini says so, nor built-up ground) */
     int dots = m->ground_dots && h->dots_ok && f->cam_ok;
     uint8_t water[256];
     if (dots) {
@@ -2273,6 +2273,10 @@ screen:;
             uint32_t c = pal[i & mask];
             int r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255;
             water[i] = m->dots_no_sea && b > r + 40 && b > g + 30;
+            /* the ground of towns, industry and airfields: grey (140-147)
+             * and light green (148-155), where houses, sheds and runways
+             * stand; no dots there */
+            if (i >= 140 && i < 156) water[i] = 1;
         }
     }
     for (int Y = 0; Y < 200; Y++) {
