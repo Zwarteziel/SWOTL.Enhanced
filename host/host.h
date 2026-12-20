@@ -25,6 +25,9 @@ int host_pad_layer(void);
 /* switch between the EGA and the VGA monitor of the CRT shader (Ctrl+F1),
  * saved in the ini file */
 void host_toggle_monitor(void);
+/* GameInfo.mouse_absolute: put the Windows pointer at this place of the
+ * picture (0..1), e.g. after the game profile moved the game's pointer */
+void host_warp_pointer(double fx, double fy);
 /* the path of a file next to the program (where the ini file is) */
 void host_path(const char *name, char *out, size_t n);
 /* set key= in [section] of such a file (created when missing) */

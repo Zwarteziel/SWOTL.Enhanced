@@ -29,7 +29,7 @@ enum { CPU_286 = 0, CPU_8086, CPU_386 };   /* CPU.model */
 
 /* 1 MB + HMA */
 #define MEM_SIZE (0x110000 + 16)
-#define CPU_HOOKS 32
+#define CPU_HOOKS 40
 
 typedef struct CPU CPU;
 
@@ -79,9 +79,13 @@ struct CPU {
     /* address hooks: addr_hook(host, c, k) is called before the instruction
      * at linear address hook_lin[k] (0 = unused, k < hook_n; hook_n 0 = 8);
      * it may change registers and ip (or halt the CPU), and the CPU then
-     * goes on from there. Checked only while addr_hook is set. */
+     * goes on from there. Checked only while addr_hook is set. hook_lin
+     * may be changed between cpu_run calls and by the hooks themselves;
+     * a change from elsewhere (an interrupt handler) needs c->stop = 1 to
+     * be seen at once. */
     uint32_t hook_lin[CPU_HOOKS];
     int hook_n;
+    uint8_t hook_bits[512];     /* cpu_run: the hooks' addresses (bits 0-11) as a filter */
     void (*addr_hook)(void *host, CPU *c, int k);
     /* one-shot: ret_hook is called when execution reaches linear address
      * ret_lin with SP == ret_sp (the return from a call); 0 = off */

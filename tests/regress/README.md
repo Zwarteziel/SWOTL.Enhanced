@@ -35,6 +35,10 @@ The expected results were recorded on 13 December 2026 from BH1942 0.1.19,
 TFH-BOB 0.1.22, SWOTL 0.1.39 and Blade Warrior 1.2.3 (both re-recorded when
 they moved to the core: SWOTL 0.2.0, Blade Warrior 1.3.0, which starts the
 BIOS clock at the time of day and has the Amiga colours on, as the game's
-defaults), Shadow Sorcerer 1.1.0 and BloodNet 0.5.0. A test folder can hold
+defaults), Shadow Sorcerer 1.1.0 and BloodNet 0.5.0 (`bloodnet-disk` and `bloodnet-cd` run BloodNet 0.6.0 on
+the core since 17 and 18 December 2026, with the same screens and the same sound (on the CD the
+speech starts one sample earlier at places); their `env.txt`
+plays the music card in BLOODNET.CFG with the MIDI going nowhere, so the test
+needs no ROM files). A test folder can hold
 `env.txt` with extra environment, e.g. `LWAC_SET=intro_cycles=4770` (game
 settings for the test runner).
