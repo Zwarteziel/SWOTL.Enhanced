@@ -2,10 +2,13 @@
 
 Version 0.2.22
 
-Run **Secret Weapons of the Luftwaffe** (Lucasfilm Games, 1991) on modern Windows
-without installing DOSBox. You need your own copy of the original game files.
-Tested with the original 1991 release and with the later 1994 release included in
-Lucasarts Air Combat Classics that included the P-38, P-80, He 162 and Do 335.
+In 1991, Lucasfilm Games released their third WW2 air-combat game, called
+**Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
+game on a modern Windows machine, with several (optional) QoL fixes, without
+the need to install DOSBox. You will need your own copy of the original files.
+The enhanced version was tested with the original 1991 release and with the
+later 1994 release included in Lucasarts Air Combat Classics, that included
+the P-38, P-80, He 162 and Do 335.
 
 The original `SWOTL.EXE` and its overlay files run inside a small PC emulation
 layer, shared with the other Enhanced projects:
