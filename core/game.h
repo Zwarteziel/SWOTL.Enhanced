@@ -44,6 +44,12 @@ typedef struct GameInfo {
      * direction: right, up-right, up, up-left, left, down-left, down,
      * down-right, then forward (scancodes); NULL = the numeric keypad */
     const int *look_keys;
+    /* called when the look-around direction of the right stick or the hat
+     * changes: dir 1-8 as above (1 = right ... 8 = down-right) or 0 =
+     * forward, key = the view key the core is about to send; returns the
+     * key to send instead (0 = none), e.g. for a view the game itself does
+     * not have. NULL = send key as it is. */
+    int (*look)(struct Machine *m, int dir, int key);
     const uint32_t *const *icon;
     const int *icon_size;
     const char *exe[4];       /* the game's program, tried in this order; NULL ends */
