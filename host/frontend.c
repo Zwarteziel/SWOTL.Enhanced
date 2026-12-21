@@ -1325,7 +1325,10 @@ static void update_view(App *a) {
      * (forward on up and on centre), so that pushing the stick up brings
      * back the forward view after a view chosen on the keyboard */
     if (d + 1 != a->view_dir) {
-        if (a->view_dir) tap(a, 0, dir);
+        if (a->view_dir) {
+            int k = GAME.look ? GAME.look(a->m, d, dir) : dir;
+            if (k) tap(a, 0, k);
+        }
         a->view_dir = d + 1;
     }
 }
@@ -1971,6 +1974,19 @@ int main(int argc, char **argv) {
                         a->shader_name = NULL;
                         a->hires_told = 0;
                         set_status(a, a->cfg.hires ? "High-resolution 3D on (experimental, saved)" : "High-resolution 3D off (saved)");
+                        send_key(a, 0x1D, 0);
+                    }
+                    break;
+                }
+                /* Ctrl+D: ground dots on/off (games that draw them) */
+                if (sc == SDL_SCANCODE_D && (e.key.mod & SDL_KMOD_CTRL) && GAME.dots_help) {
+                    if (down && !e.key.repeat) {
+                        a->cfg.ground_dots = !a->cfg.ground_dots;
+                        a->m->ground_dots = a->cfg.ground_dots;
+                        ini_set(a->ini_path, "display", "ground_dots", a->cfg.ground_dots ? "1" : "0");
+                        set_status(a, !a->cfg.ground_dots ? "Ground dots off (saved)" :
+                                      a->cfg.hires ? "Ground dots on (saved)" :
+                                      "Ground dots on (saved; they show in the high-resolution 3D view, Ctrl+F4)");
                         send_key(a, 0x1D, 0);
                     }
                     break;
