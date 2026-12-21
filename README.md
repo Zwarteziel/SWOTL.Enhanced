@@ -1,6 +1,6 @@
 # SWOTL Enhanced
 
-Version 0.2.21
+Version 0.2.22
 
 Run **Secret Weapons of the Luftwaffe** (Lucasfilm Games, 1991) on modern Windows
 without installing DOSBox. You need your own copy of the original game files.
@@ -64,6 +64,7 @@ comments in the file are not carried over.
 | Ctrl+F11 / Ctrl+F12 | Lower / raise the CPU speed limit |
 | Ctrl+F9 | Show speed, frame rate and CPU speed in the picture (they are always in the title bar) |
 | Ctrl+F6 | CRT shader on/off (saved in the ini file) |
+| Ctrl+D | Ground dots on/off (saved; they show in the high-resolution 3D view) |
 | Ctrl+F4 | High-resolution 3D view on/off (experimental, saved in the ini file) |
 | Diagnostic keys |
 | Ctrl+F3 | Source view of the high-resolution 3D view on/off (diagnostic; see below) |
