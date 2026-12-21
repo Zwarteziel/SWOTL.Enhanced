@@ -11,10 +11,8 @@ later 1994 release included in Lucasarts Air Combat Classics, that included
 the P-38, P-80, He 162 and Do 335.
 
 The original `SWOTL.EXE` and its overlay files run inside a small PC emulation
-layer, shared with the other Enhanced projects:
-[ZWZ.DOS.Enhanced.Core](https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core).
-The layer covers the x86 CPU, DOS, BIOS, VGA, AdLib, joystick and mouse. SDL3
-handles the window, scaling, sound and gamepads.
+layer, that covers the x86 CPU, DOS, BIOS, VGA, AdLib, joystick and mouse. 
+SDL3 handles the window, scaling, sound and gamepads.
 
 ## What works
 
