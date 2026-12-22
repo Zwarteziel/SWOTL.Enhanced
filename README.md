@@ -1,3 +1,6 @@
+<img width="1280" height="960" alt="swotl" src="https://github.com/user-attachments/assets/41dafa91-bdc9-4138-a66c-8106430dd91e" />
+
+
 # SWOTL Enhanced
 
 Version 0.2.22
