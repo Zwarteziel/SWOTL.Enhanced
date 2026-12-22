@@ -87,7 +87,7 @@ static void mouse_event(Machine *m, uint16_t cond) {
 /* ------------------------------------------------------------------ PIT */
 static double pit_period_us(Machine *m, int ch) {
     uint32_t r = m->pit_reload[ch] ? m->pit_reload[ch] : 65536;
-    return r * 1e6 / PIT_HZ;
+    return r * 1e6 / PIT_HZ / (ch == 0 && m->tick_scale > 0 ? m->tick_scale : 1.0);
 }
 
 static uint16_t pit_count(Machine *m, int ch) {
@@ -1389,7 +1389,20 @@ static void pace_hold(Machine *m, CPU *c) {
     if (m->pace_free_us > 0 && now > m->pace_free_us && now - m->pace_free_us < 1e6)
         m->pace_work[m->pace_nwork++ & 63] = now - m->pace_free_us;
     m->pace_free_us = now < m->pace_next_us ? m->pace_next_us : now;
-    if (m->pace_next_us < now - iv) { m->pace_next_us = now; m->pace_late++; } /* too far behind: no catching up */
+    if (m->pace_ticks > 0) {
+        /* frames locked to the timer: each frame exactly pace_ticks timer
+         * ticks after the last, released halfway between two ticks, so the
+         * game counts the same number of ticks for every frame */
+        double p = pit_period_us(m, 0);
+        iv = m->pace_ticks * p;
+        if (m->pace_next_us < now - iv || m->pace_next_us > now + 2 * iv) {
+            double t = m->next_irq0_us - 0.5 * p;
+            while (t < now) t += p;
+            if (m->pace_next_us > 0) m->pace_late++;
+            m->pace_next_us = t;
+        }
+    }
+    else if (m->pace_next_us < now - iv) { m->pace_next_us = now; m->pace_late++; } /* too far behind: no catching up */
     if (now < m->pace_next_us) {   /* early: hold the game after this instruction */
         m->pace_until = m->pace_next_us;
         m->pace_stall = 1; m->pace_lin = 0;
@@ -1438,6 +1451,17 @@ void machine_set_frame_rate(Machine *m, double fps) {
     m->pace_stall = 0;
     m->pace_next_us = 0;
     m->pace_free_us = 0;
+}
+
+void machine_set_tick_lock(Machine *m, double scale, int ticks) {
+    if (scale != m->tick_scale || ticks != m->pace_ticks) m->pace_next_us = 0;
+    m->tick_scale = scale;
+    m->pace_ticks = ticks;
+}
+
+double machine_timer_hz(Machine *m) {
+    uint32_t r = m->pit_reload[0] ? m->pit_reload[0] : 65536;
+    return PIT_HZ / r;
 }
 
 double machine_pace_work(Machine *m) {

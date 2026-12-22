@@ -58,6 +58,10 @@ typedef struct Machine {
     /* the work of the last frames in the 3D view: emulated time from the end
      * of the wait for one frame to the next frame (machine_pace_work) */
     double pace_free_us, pace_work[64]; int pace_nwork;
+    /* frames locked to the timer (machine_set_tick_lock): the timer (PIT
+     * channel 0) runs tick_scale times its rate, and each paced frame comes
+     * exactly pace_ticks ticks after the last; 0 = off */
+    double tick_scale; int pace_ticks;
     int pace_stall; uint32_t pace_lin; uint16_t pace_sp;
     uint64_t pace_waits, pace_late;
     int post_fx;             /* GAME.post_render on */
@@ -345,6 +349,12 @@ void machine_set_frame_rate(Machine *m, double fps);
 /* the time (us) within which the game drew 95% of its last 64 frames in the
  * 3D view while paced, 0 = not known yet */
 double machine_pace_work(Machine *m);
+/* lock the paced frames to the game's timer: the timer runs scale times as
+ * fast (close to 1), and every frame is exactly ticks timer ticks long;
+ * ticks 0 = off (scale 1) */
+void machine_set_tick_lock(Machine *m, double scale, int ticks);
+/* the rate the game has set for its timer (PIT channel 0), in Hz */
+double machine_timer_hz(Machine *m);
 /* the vertical retrace at hz (0 = 70 Hz); idle = sleep through retrace waits */
 void machine_set_retrace(Machine *m, double hz, int idle);
 /* write an OPL register (0x000-0x1FF; 0x100+ = the OPL3's second bank) from
