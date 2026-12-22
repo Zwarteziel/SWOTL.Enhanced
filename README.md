@@ -4,26 +4,23 @@ Version 0.2.22
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
-game on a modern Windows machine, with several (optional) QoL fixes, without
-the need to install DOSBox. You will need your own copy of the original files.
+game on a modern Windows machine, with several (optional) QoL fixes and without the need to install DOSBox. 
+
+You will need your own copy of the original files: The original `SWOTL.EXE` and its overlay files run inside a small PC emulation layer that covers the x86 CPU, DOS, BIOS, VGA, AdLib, joystick and mouse. SDL3 handles the window, scaling, sound and gamepads.
+
 The enhanced version was tested with the original 1991 release and with the
-later 1994 release included in Lucasarts Air Combat Classics, that included
-the P-38, P-80, He 162 and Do 335.
+later 1994 release included in Lucasarts Air Combat Classics, that included the P-38, P-80, He 162 and Do 335.
 
-The original `SWOTL.EXE` and its overlay files run inside a small PC emulation
-layer, that covers the x86 CPU, DOS, BIOS, VGA, AdLib, joystick and mouse. 
-SDL3 handles the window, scaling, sound and gamepads.
-
-## What works
+## Highlights 
 
 _Graphics_
 - **Display** Window or full screen, with the original 4:3 aspect ratio. Three scaling styles: *sharp*, *nearest* and *linear*.
 
 - **High res mode** An experimental high-res mode renders the ground, roads and buildings at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
+
 - **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file).
 
 - **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
-
 
 _Sound_
 - **AdLib music and sound effects.** The game's original AdLib sounds are emulated with Nuked-OPL3.
