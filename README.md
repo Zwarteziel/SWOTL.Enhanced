@@ -1,313 +1,119 @@
-<img width="1280" height="960" alt="swotl" src="https://github.com/user-attachments/assets/41dafa91-bdc9-4138-a66c-8106430dd91e" />
+# ZWZ.DOS.Enhanced.Core
 
+The shared core of my *Enhanced* projects, which run MS-DOS games on modern Windows from the original game files, with an SDL3 frontend, CRT shaders and modern controllers.
 
-# SWOTL Enhanced
+This repository is not a program by itself. Each game repository contains a copy of it in its `core/` folder (as a git subtree), plus its own game profile and game code.
 
-Version 0.2.22
+| Game | Project | Status |
+|---|---|---|
+| Battlehawks 1942 (1988) | [BH1942.Enhanced](https://github.com/Zwarteziel/BH1942.Enhanced) | uses the core |
+| Their Finest Hour: The Battle of Britain (1989) | [TFH-BOB.Enhanced](https://github.com/Zwarteziel/TFH-BOB.Enhanced) | uses the core |
+| Secret Weapons of the Luftwaffe (1991) | [SWOTL.Enhanced](https://github.com/Zwarteziel/SWOTL.Enhanced) | uses the core |
+| Blade Warrior (1991) | [BladeWarrior.Enhanced](https://github.com/Zwarteziel/BladeWarrior.Enhanced) | uses the core |
+| Shadow Sorcerer (1991) | [ShadowSorcerer.Enhanced](https://github.com/Zwarteziel/ShadowSorcerer.Enhanced) | planned |
+| BloodNet (1993) | BloodNet.Enhanced | planned |
 
-In 1991, Lucasfilm Games released their third WW2 air-combat game, called
-**Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
-game on a modern Windows machine, with several (optional) QoL fixes and without the need to install DOSBox. 
+The core grew out of the [Lucasfilm WW2 Air Combat core](https://github.com/Zwarteziel/Lucasfilm-WW2AirCombat.Core), whose history it keeps.
 
-You will need your own copy of the original files: The original `SWOTL.EXE` and its overlay files run inside a small PC emulation layer that covers the x86 CPU, DOS, BIOS, VGA, AdLib, joystick and mouse. SDL3 handles the window, scaling, sound and gamepads.
+## What is in the core
 
-The enhanced version was tested with the original 1991 release and with the
-later 1994 release included in Lucasarts Air Combat Classics, that included the P-38, P-80, He 162 and Do 335.
+- `host/`: everything on the side of the modern PC.
+  - `frontend.c`: SDL3 frontend: window and full screen, scaling, gamepad and flight stick, keyboard as a virtual stick, ini file, diagnostic recording. Sound: one audio device with a stream for the emulated PC and, where the game has one, a stream for the game's own sound source (`GameInfo.audio`), which SDL's audio thread fills itself, so a busy moment in the main thread cannot interrupt it. Frame pacing: with `frame_pacing=on` the frame rate is fitted to the monitor (the nearest rate that divides its refresh rate) and the emulation advances in whole monitor frames.
+  - `crt_gl.c`: OpenGL presentation with the CRT shaders of DOSBox Staging 0.83, for a VGA monitor (double scan) and an EGA monitor (single scan, EGA colours).
+  - `recorder.c`: diagnostic AVI recording.
+  - `config.h`: the settings from the ini file.
+- `pc/`: the emulated PC.
+  - `cpu.h`: the processor for the rest of the core, one interface for two interpreters. A game chooses one when it is built (see "Building a game"); code outside the interpreters reads and writes registers with `CPU_W`, `CPU_BL` and `CPU_BH`, which work with both.
+  - `cpu86.c`: 8086/80186/80286 real-mode interpreter. `GameInfo.cpu_model` chooses `CPU_286` (the default) or `CPU_8086`, the 8088/8086 of an XT: no 186/286 instructions (their opcodes do what they do on an 8086), 0Fh is POP CS, PUSH SP pushes the new SP, PUSHF sets flag bits 12-15, shift counts are not masked, a divide error returns after the instruction, AAA/AAS adjust AL and AH separately, and the undocumented SETMO. As a 286 it raises #UD for invalid forms.
+  - `cpu386.c`: 80386 real-mode interpreter (from BloodNet and Shadow Sorcerer Enhanced): 32-bit registers and operands (66h, 67h), FS/GS, the 0Fh instructions of the 386, a small x87 subset.
+  - `machine.c`: timing per instruction, PIC, PIT, keyboard with typematic repeat, CGA (mode 4/5), EGA and VGA (planar and mode 13h), OPL2 (Nuked-OPL3), joystick port, mouse. When a game switches them on: the OPL3's second bank, an MPU-401 (UART mode and the "want to send data" of intelligent mode; commands keep being acknowledged in UART mode, as BloodNet's drivers wait for that), the DMA controller and a Sound Blaster Pro (DSP 3.02, 8-bit DMA), from BloodNet and Shadow Sorcerer Enhanced. All sound is made in step with the emulation: the MIDI synthesizer, the Sound Blaster and the game's own sound a block at a time, the OPL and the speaker a frame at a time. The vertical retrace can run at a game's frame rate (`GameInfo.frame_by_retrace`), with the CPU sleeping through the wait.
+  - `hle.c`: BIOS and DOS services implemented on the host; all time the program sees comes from one emulated clock (its local time worked out once per emulated second). DOS 5 with drive C: (the game folder, optionally with an overlay folder on top that takes every write, as GOG's cloud saves), EXEC (programs that start other programs, nested, with their own memory, files and exit codes), resident programs, the default FCBs, extended open (6Ch) and truename (60h); the mouse driver with event handlers (INT 33h/0Ch and 14h); MSCDEX for a CD image as drive D: (DOS drives, EXEC and MSCDEX from Shadow Sorcerer and BloodNet Enhanced).
+  - `ems.c`: expanded memory (LIM EMS 4.0, 8 MB, page frame at E000h), from BloodNet Enhanced.
+  - `dots.c`: ground dots, an addition to the 3D games (off unless the ini says `ground_dots=1`): points fixed on the ground on a grid, smaller and thinned out with the distance, fading out towards their range and with the height (ini `ground_dots_randomize=1` scatters them around the grid, `ground_dots_sea=0` keeps them off water), drawn darker over the pixels a mask allows. The game's profile says where the camera is and projects the points; this file chooses and draws them (`dots_ground`, `dots_disc`). From BOB Enhanced.
+  - `iso9660.c`: read-only CD images: `.iso`, raw images (`.bin`, GOG's `.gog`) and cue sheets (`.cue`, GOG's `.bdn`), from BloodNet Enhanced.
+- `sound/`: the sound engines.
+  - `midi.c`: where the MIDI of the MPU-401 goes: Munt (MT-32 / CM-32L), Nuked-SC55 (Sound Canvas, SC-55 and SC-55mk2 firmware; band-limited to the real unit's 16 kHz with a windowed-sinc resampler, then its analog output filter, a first-order low-pass at 11 kHz as in DOSBox Staging, `synth_set_sc55_filter`, and without the emulation's DC offset; the firmware's two-second boot runs at `synth_open`, so the first notes are on time), a real MIDI port (Windows), or a synthesizer of the game's own. From BloodNet Enhanced.
+  - `oplmus.c`: an OPL3 music player for MIDI files or live MIDI, with an instrument set of its own after the MT-32's program numbers (from Shadow Sorcerer Enhanced); a game can replace instruments, and it can stand in for an MT-32 as a synthesizer.
+  - `roms.c`: finds the synths' ROM files by their content, whatever the files and folders are called: the MT-32 / CM-32L ROMs as Munt identifies them (SHA-1), the Sound Canvas ROMs (SC-55 v1.00-v2.00, SC-55mk2 v1.01) by SHA-256 (the hashes of jcmoyer's Nuked-SC55). `roms_find` searches a game's folders (the usual folder names first, then two levels deep; only files of the ROMs' sizes are read, and on Windows no online-only OneDrive files); `synth_open` takes any folder with a set in it.
+  - `mod.c`: tracker modules with libxmp (MOD, OctaMED ...), for music of a game's other versions.
+  - `pcm.c`: recorded sound, Ogg Vorbis files decoded with stb_vorbis.
+  - `stream.c`: recorded music streamed from MP3 files (dr_mp3) while it plays, repeated at a song's length (refined to where the recording matches its start), for recordings of a game's other versions.
+- `game.h`: the game profile (see below).
+- `core.sh`: the core's source files and include paths, for a game's `build.sh`.
+- `tools/headless.c`: test runner without a window (scripted input, screenshots, sound).
+- `tools/unexepack.py`, `tools/unlzexe.py`: unpack EXEPACK and LZEXE programs for analysis.
+- `tests/`: processor tests against the SingleStepTests suites (see below), regression tests per game (`tests/regress`), and a test of the DOS layer (`tests/dos`, see below).
 
-## Highlights 
+Munt, Nuked-SC55, libxmp, Ogg and MP3 are built in only for the games that ask for them (see "Building a game"); the others get none of it.
 
-_Graphics_
-- **Display** Window or full screen, with the original 4:3 aspect ratio. Three scaling styles: *sharp*, *nearest* and *linear*.
+## The game profile
 
-- **High res mode** An experimental high-res mode renders the ground, roads and buildings at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
+A game repository defines one `GameInfo` called `GAME` (see `game.h`): the name, the game's program, its command line, the game-specific lines of the ini file, keys typed at start-up (for example the answer to a graphics menu), whether the game looks best on an EGA or a VGA monitor, and optional hooks into the machine. A game repository also has `src/version.h` (`APP_VERSION`, `APP_VERSION_NUM`).
 
-- **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file).
+Besides the hooks of the 3D games (frame routine, high-resolution view, throttle, ground dots: `dots_help`, `Machine.ground_dots`, `dots_random` and `dots_no_sea`, headless script commands `dots 1`, `dotsrandom 1`, `dotsnosea 1`) a profile can use: address hooks (`addr_hook`, called before an instruction at a given address), a sound tick per millisecond and OPL access (`audio_tick`, `machine_opl_write`), its own way of playing the PC speaker on the AdLib (`speaker_to_opl`), events after DOS/BIOS calls and file access (`int_event`, `file_event`), and a sound source in the audio thread (`audio`).
 
-- **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
+For the DOS set-up a profile has `dos_setup`, which runs before the game's program is loaded and can call `machine_mount_cd` (a CD image as a drive, with MSCDEX), `machine_set_overlay` (a folder over drive C: that takes every write) and `machine_enable_ems` (expanded memory; without it there is no EMS manager). `mcb_first` and `env_paras` set where the program lands in memory (the defaults are those of the Lucasfilm games, whose overlays depend on it), `blaster` the BLASTER variable, and `mouse_cb_regs` can change the registers the game's mouse event handler gets.
 
-_Sound_
-- **AdLib music and sound effects.** The game's original AdLib sounds are emulated with Nuked-OPL3.
+Sound hardware is switched on in `dos_setup` too: `machine_enable_opl3`, `machine_enable_mpu`, `machine_enable_sb` (port, IRQ, DMA), and `machine_set_synth` says where the MIDI goes (a synthesizer from `sound/midi.h`, or `oplmus_open_synth`). A game's own sound is mixed in with `audio_mix` (a block of frames, e.g. music of another version) and `audio_frame` (each frame, e.g. samples).
 
-_Controls_
-- **Gamepad and flight sticks** Use modern controllers and more traditional joysticks, also through a USB gameport adapter.
+The profile also sees what the game does: `program_loaded` (each program as it is loaded, with its load segment, to put address hooks into it), `file_event` (files opened, read, written and closed: `FILE_CLOSED` gives the bytes read and written in all, e.g. to keep a file beside a savegame), `midi_filter` (each MIDI message, which it may change or leave out) and `tick` (in the run loop, before each slice). `key_filter` and `buttons_filter` see the keys and mouse buttons before the game does (for screens of the profile's own, such as a journal). `mouse_screen` makes the mouse's motion counters follow the 320x200 screen (BloodNet's and Shadow Sorcerer's mouse code), `io_read_us` / `io_write_us` give I/O the time it takes on the ISA bus (sound drivers that wait for the AdLib by reading its status port need it), and `scan_display` shows the picture as a monitor does: the page shown is taken at the vertical retrace and the lines are read as the beam passes them (`display_band` after each band, `render_over` to draw panels over the finished picture).
 
-- **Keyboard flying** By default the arrow keys drive a smooth virtual joystick while you fly. Reset with `keyboard_flight=classic`
+The rule: a game never changes anything in `core/`. When a game needs something the core does not offer, the core gets a new hook, for all games.
 
-_Gameplay_
-- **Speed** The title bar shows the game's speed (`speed`): emulated time against real time. At 100% the game runs as fast as on a real PC.
+## Building a game
 
-- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle.
+A game's `build.sh` sources `core.sh` and uses what it defines. A game that needs the 80386 sets `CORE_CPU=386` before that:
 
-- **Mouse** The mouse is captured when you click in the window.
+```
+C=core
+CORE_CPU=386   # only for the 386; without it the 8086/286
+. $C/core.sh
+$CC ... $CORE_INC -Isrc -o build/win/Game-Enhanced.exe $CORE_SRC src/game.c ...
+cc ... $CORE_INC -Isrc -o build/headless $CORE_HEADLESS_SRC src/game.c -lm
+```
 
-- **Modified game copies** Some copies of SWOTL have a modified `NOTCAMP.OVL` that only works when the program is loaded at certain memory addresses. SWOTL Enhanced loads the game at an address where it works, so you get the *Choose a side* screen and clean menu text, just as in DOSBox. Unmodified copies are not affected.
+Sound engines are chosen the same way, with `CORE_SOUND` (any of `mt32 sc55 mod ogg mp3`). Munt and libxmp are static libraries (`MT32=`, `XMP=`: their install folders, built with CMake as static libraries); Nuked-SC55 is C++ in `third_party/`, so the game builds those files first and links with the C++ compiler:
 
-## Installation
+```
+CORE_SOUND="mt32 sc55 mod ogg"; MT32=/opt/mt32emu-win; XMP=/opt/xmp-win
+. $C/core.sh
+core_cxx_objs x86_64-w64-mingw32-g++ build/win/cxx    # sets CORE_CXX_OBJ
+for f in $CORE_SRC src/game.c; do $CC ... $CORE_INC -Isrc -c $f ...; done
+x86_64-w64-mingw32-g++ -o build/win/Game-Enhanced.exe *.o $CORE_CXX_OBJ $CORE_LIBS ... -static
+```
 
-1. Copy `SWOTL-Enhanced.exe` into the folder that holds `SWOTL.EXE` and the
-   `AC`, `CP`, `FE`, `FX` and `MIS` folders.
-2. Start `SWOTL-Enhanced.exe`.
+## Processor tests
 
-On first start the program writes `swotl-enhanced.ini` next to the exe. All
-settings are in that file, each with a short explanation. When you start a new
-version for the first time, it rewrites the file in its own layout: your values
-stay as they are, new settings are added, and every setting gets its current
-explanation. The old file is kept as `swotl-enhanced.ini.bak`. Your own
-comments in the file are not carried over.
+`tests/sst_convert.py` turns the [SingleStepTests](https://github.com/SingleStepTests) suites into plain text and `tests/sst_run.c` runs them (see the comments at the top of both; the 286 and 386 suites are read with `moo2json.py` of [dbalsom/moo](https://github.com/dbalsom/moo)). Results with 300 tests per opcode (200 for the 386), 13 December 2026:
 
-## Keys added by SWOTL Enhanced
+| Suite | Interpreter | Passed |
+|---|---|---|
+| 8088 v2, with the 186/286 aliases | `cpu86.c`, model 8086 | 93,288 of 93,300 |
+| 80286 v1, real mode | `cpu86.c`, model 286 | 95,296 of 95,308 |
+| 80386 v1, real mode (386EX) | `cpu386.c` | 168,683 of 170,283 |
 
-| Key | Action |
-|---|---|
-| Alt+Enter or F11 | Full screen on/off |
-| Ctrl+F10 | Release or capture the mouse |
-| F12 | Screenshot (`swotlNNNN.bmp`) |
-| Ctrl+F11 / Ctrl+F12 | Lower / raise the CPU speed limit |
-| Ctrl+F9 | Show speed, frame rate and CPU speed in the picture (they are always in the title bar) |
-| Ctrl+F6 | CRT shader on/off (saved in the ini file) |
-| Ctrl+D | Ground dots on/off (saved; they show in the high-resolution 3D view) |
-| Ctrl+F4 | High-resolution 3D view on/off (experimental, saved in the ini file) |
-| Diagnostic keys |
-| Ctrl+F3 | Source view of the high-resolution 3D view on/off (diagnostic; see below) |
-| Ctrl+F2 | Steady strip below the horizon on/off (diagnostic; the strip is always on otherwise; see below) |
-| Ctrl+F7 / Ctrl+F8 | Make the gamepad stick less / more curved (saved in the ini file) |
-| Ctrl+F5 | Start / stop a diagnostic recording (`swotl-rec-NNNN.avi` + `.log`, max 60 s; diagnostic) |
+Left out: the coprocessor, HLT, interrupts, faults on words over the end of a segment (the core wraps there, like an 8086), and for the 386 the invalid forms and LOCK where it is not allowed (#UD). The flags Intel documents as undefined are not compared. What remains: on the 8088, IDIV with a REP prefix and the flags of AAM 0; on the 286, DAA/DAS in a few cases; on the 386, cases that are undefined or that real-mode programs do not use (shift counts beyond the operand, SHLD/SHRD counts beyond 16, the upper half of ESP after POPAD and of EBP after a 32-bit ENTER with levels, 32-bit offsets beyond 64 KB).
 
-The diagnostic keys (Ctrl+F2, Ctrl+F3 and Ctrl+F5) are for testing and are off
-by default: then these keys go to the game. Set `diagnostic_keys=1` in the
-`[game]` section of the ini file to use them.
+## DOS test
 
-All other keys go to the game. See `SWOTL.DOC` for the game's own keys.
+`tests/dos/run.sh` builds a small DOS program (`dostest.asm`, with `child.asm`; needs nasm and xorriso) and runs it on the 8086, 286 and 386 models with EMS, a CD image and an overlay folder switched on, and on the 286 with none of them. It checks the current drive, EXEC with a command tail and an exit code, EMS allocation and mapping, MSCDEX, reading and finding files on the CD, the mouse event handler (moves and a click), creating a file (in the overlay when there is one), extended open and truename.
 
-## Default gamepad layout
+## Sound tests
 
-| Gamepad | Game |
-|---|---|
-| Left stick | Joystick (in menus: mouse pointer) |
-| A | Fire button 1 (in menus: click) |
-| B | Fire button 2 |
-| X | Enter (drop bombs / rockets) |
-| Y (hold) | Look back |
-| Right stick | Look around (keypad views) |
-| RT / LT | Throttle up / down |
-| RB / LB | Rudder right / left (needs `advanced=1`) |
-| D-pad | Flaps (up), gear (down), map (left), gun camera (right) |
-| Start | Pause (Alt+P) |
-| Back | Esc |
+`tests/sound/run.sh` (needs nasm, python3, and oggenc for the Ogg part) runs `sndtest.asm` on the core with a Sound Blaster, an MPU-401 and the OPL3's second bank: MPU-401 reset and UART mode, MIDI notes after three seconds, the Sound Blaster's reset, DSP version and an 8-bit DMA block ending in its interrupt, a note on the OPL3's second bank; the MIDI goes to the OPL3 player and the sound is compared by checksum. With `MT32_ROMS=` and `SC55_ROMS=` (ROM folders) it also plays the MIDI on Munt and Nuked-SC55 and checks that they are heard (the SC-55 firmware's start, about two seconds, runs when the synth is opened). `players.c` checks the OPL3 player with a MIDI file, a small module made by the test (libxmp) and an Ogg file.
 
-You can change every button in the `[gamepad]` section of the ini file.
+## Working on the core
 
-**Rudder.** SWOTL has a rudder only with advanced flight controls: set
-`advanced=1` in `[game]`. Without it the rudder keys (F5-F9) do nothing, and a
-message in the window says so. LB and RB give full rudder while held and centre
-it when released. For an **analog rudder on the triggers**, set `lt=RUDDER` and
-`rt=RUDDER`, and move the throttle to the bumpers with `lb=MINUS` and `rb=PLUS`.
-The game itself only knows partial and full rudder, so SWOTL Enhanced turns the
-trigger into rudder key presses: a slight pull gives partial rudder, a further
-pull switches between centre and full rudder ten times a second in the ratio of
-the pull, and a full pull gives full rudder. In a P-51B over 6 seconds, a 15%
-pull turns about 4 degrees, 50% about 35 and a full pull about 76.
-Triggers can also take `KEY1/KEY2` (held like a button, e.g. `lt=F5/F9`).
+Changes to the core are made here first, or in a game's `core/` folder and pushed back. A game repository brings them in with:
 
-**Stick response.** By default the left stick is linear, just like a joystick
-from 1991. `stick_curve` (1.0 to 3.0) bends the response: small movements
-around the centre give finer control, and full stick still gives full
-deflection. Try 1.5 to 2.0. `stick_range` (0.3 to 1.0) limits the maximum
-deflection. Ctrl+F7 / Ctrl+F8 change the curve in steps of 0.25 while you fly.
+```
+git subtree pull --prefix=core https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core main --squash
+```
 
-**Diagnostic recording.** With `diagnostic_keys=1`, Ctrl+F5 records the game picture (320x200, 30 fps,
-uncompressed AVI) to `swotl-rec-NNNN.avi` in the game folder. The top-left
-corner of the picture shows the input state. A `.log` file next to it lists, for
-each frame, the timing (speed, fps, CPU speed), the keys and the stick values
-sent to the game. A recording of 20 seconds is about 115 MB.
+Before a change goes in, the regression tests of all games that use the core should pass (see `tests/regress/README.md`).
 
-## Flight sticks
+## Licence
 
-A joystick that is not a gamepad, such as a CH Flightstick Pro or a Thrustmaster
-stick (USB, or an old gameport stick through a USB gameport adapter), works as
-the game's joystick, next to a gamepad if you have one. Connect it before you
-start SWOTL Enhanced, so that the game is started with its joystick on.
+GPL-3.0-or-later, (c) Zwarteziel. Third-party parts: Nuked-OPL3 (LGPL-2.1-or-later, `third_party/`), Nuked-SC55 (GPL-2.0-or-later, `third_party/nuked-sc55/`), stb_vorbis (public domain, `third_party/stb_vorbis.c`), dr_mp3 0.7.4 (public domain or MIT-0, `third_party/dr_mp3.h`), shaders from DOSBox Staging 0.83 (MIT, `third_party/dosbox-staging-shaders/`). Linked in when a game asks for them: Munt's libmt32emu (LGPL-2.1-or-later) and libxmp (MIT).
 
-| Flight stick | Game |
-|---|---|
-| Stick | Joystick (in menus: mouse pointer) |
-| Button 1 (trigger) | Fire button 1 (in menus: click) |
-| Button 2 | Fire button 2 |
-| Button 3 | Enter (drop bombs / rockets) |
-| Button 4 (hold) | Look back |
-| Hat switch | Look around (keypad views) |
-| Throttle lever or wheel | Throttle |
-
-**Calibration.** The joystick is calibrated automatically; you do not need
-Alt+C. The game's own calibration (Alt+C) still works.
-
-**Which stick.** Some devices that are no flight stick at all (RGB lighting
-controllers, virtual devices) also present themselves as a joystick. The stick
-you move first, or whose button you press first, is the one that is used. The
-window then shows its name and how many axes, buttons and hats it has.
-`device=` in `[joystick]` picks a stick by part of its name, and `device=none`
-turns this off.
-
-**Throttle.** The game only has throttle keys (+ and -, 32 steps from idle to
-full). SWOTL Enhanced reads the game's throttle and presses + or - until it
-matches the lever, so lever and game never run apart. At the start of a flight
-the game's own throttle stays as it is until you move the lever, and the
-throttle keys keep working. If the throttle works the wrong way round, set
-`throttle_invert=1`; if your stick has no throttle, or it is on another axis,
-change `axis_throttle`.
-
-The `[joystick]` section of the ini file sets the axes (`axis_x`, `axis_y`,
-`axis_throttle`, `axis_rudder` for pedals or a twist grip), the dead zone, the
-hat (`hat_views`) and the buttons (`button1` to `button12`, the same values as
-the gamepad buttons). `stick_curve` and `stick_range` apply to the flight stick
-too.
-
-## CRT shader
-
-SWOTL Enhanced uses the CRT shaders of DOSBox Staging 0.83.0 and chooses
-between them in the same way as its `shader = crt-auto` setting does for VGA
-games. A real VGA monitor drew every line of the 320x200 picture twice
-(double scanning), so a convincing scanline effect needs at least two to three
-screen pixels per line. The variant therefore depends on the height of the
-picture:
-
-| Height available for the picture | Variant |
-|---|---|
-| 1600 pixels and more (4K screens) | `crt-hyllian`, VGA 4K preset |
-| 1200 to 1599 pixels (1440p screens) | `crt-hyllian`, VGA 1440p preset |
-| 800 to 1199 pixels (1080p screens) | `vga-1080p-fake-double-scan` |
-| less than 800 pixels | no CRT effect, plain `scale` |
-
-As in DOSBox Staging, the picture is scaled in whole or half steps where that
-gives cleaner scanlines, and the colours are adjusted to those of a VGA
-monitor (P22 phosphors, 7800 K white point). When the window changes size, the
-variant can change; a short message shows the new one. `shader=crt-1080p`,
-`crt-1440p` or `crt-4k` forces one variant. `shader=none` switches the effect
-off. Ctrl+F6 switches between `crt-auto` and `none`.
-
-**With the high-resolution 3D view.** The CRT shader also works with the
-high-resolution view (Ctrl+F4); `shader` and Ctrl+F6 decide, as always. A VGA
-monitor shows the game's 320x200 mode as 400 lines, so the high-resolution
-picture goes through the shader as 400 lines as well, with the full
-horizontal detail: two lines of the 1280x800 picture become one line on the
-simulated monitor. That is still twice the vertical detail of the game, and it
-keeps room for the scanlines. The 1080p variant then draws the 400 lines
-directly instead of faking the double scan, so on a 1080p screen the
-scanlines look a little different in flight than in the menus. Without the
-shader you see all 800 lines.
-
-The shaders need OpenGL 3.3, which every PC graphics card from the last 15
-years supports. If OpenGL does not work, the program falls back to its normal
-renderer without the effect, and writes the reason to
-`swotl-enhanced-gl.log`. `renderer=sdl` always uses the normal renderer.
-
-## High-resolution 3D view (experimental)
-
-With `hires=4` (or Ctrl+F4) the 3D view from the cockpit is drawn at 1280x800
-instead of 320x200. The ground, rivers, villages, roads and buildings get
-smooth edges; the cockpit, aircraft, smoke and explosions stay as the game
-draws them, scaled up. `hires=2` and `hires=3` give 640x400 and 960x600.
-
-How it works: the game still draws its own picture at 320x200. SWOTL Enhanced
-watches the routines that draw the ground polygons, roads and buildings, and
-draws the same shapes again at the higher resolution. Each corner point is
-computed a second time, with more precision, by running the game's own
-projection routine again on the side with a 64 times larger focal length.
-Anything it does not recognise is taken from the game's own picture.
-
-**Source view (Ctrl+F3, needs `diagnostic_keys=1`).** For finding the cause of flicker. Every pixel of the
-high-resolution view gets half the colour of where it comes from:
-
-| Colour | Source |
-|---|---|
-| none | the game's own pixel, scaled up |
-| magenta | background under a redrawn shape, filled from a neighbouring game pixel |
-| cyan | bare ground, computed at the high resolution |
-| yellow | sky along the horizon |
-| blue | redrawn ground shape (field, river, village area) |
-| red | redrawn object (house, building, small far shape) |
-| orange | redrawn line (road) |
-| white | kept from the game's picture (aircraft, smoke, anything not recognised) |
-
-**Steady strip below the horizon (Ctrl+F2, needs `diagnostic_keys=1`).** Just below its horizon the game
-itself changes its mind from frame to frame: a far field has a thin point one
-frame and not the next, a short road is drawn in one frame and not in the next.
-In a strip of 8 game pixels below the horizon, a pixel of the high-resolution
-view only changes when the change is still there in the next frame. Pixels
-taken from the game's own picture (aircraft, explosions, smoke) are not held
-back. That takes away most of this flicker; the price is that the strip runs
-one frame behind when something new appears in it. On by default, not saved.
-
-Limits of this first version:
-- Only for the later release of the game (LucasArts Air Combat Classics). With
-  the 1991 release the setting has no effect and a message says so.
-- All views from the cockpit (forward, side, shoulder, rear and up), and in
-  the B-17 also the gunner and bombardier positions. The aircraft's own wing
-  in the side views and the frames of the turrets are pixel art and stay as
-  they are. A view with only sky in it stays in high resolution too, so the
-  picture does not switch back and forth when a view or turret turns away
-  from the ground. The map and the menus are shown as before.
-- With ground detail off (Alt+G in the game) the plain ground and the horizon
-  stay at the original resolution.
-- The redrawn view shows a game frame once the game has copied it to the
-  screen completely, so that it never mixes old and new pixels.
-- It costs about 10% more CPU time for the emulation.
-
-## Settings (`swotl-enhanced.ini`)
-
-- `mips`: the highest emulated CPU speed. The default is 40. About 20 is a fast
-  486. More speed gives a smoother 3D view.
-- `detail`: ground detail, 1 to 5.
-- `advanced`: advanced flight controls (rudder).
-- `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
-  when a gamepad or joystick is connected or `keyboard_flight=stick`. With `off`, the arrow
-  keys always work as classic keys.
-- `sound`: `1`/`adlib`, `sb`, `speaker` or `0` (off). SWOTL only uses the FM
-  (AdLib) part of a Sound Blaster: with the SB setting it writes to the same
-  OPL2 ports and uses no digital sound, so both sound exactly the same. With
-  `speaker` the game uses the PC speaker: sound effects, no music. The
-  `speaker` setting then chooses how they sound: `pc` (the PC speaker), `adlib`
-  (a softer FM tone) or `tandy` (the Tandy 1000 sound chip).
-- `volume`
-- `shader`: `crt-auto` (default), `crt-1080p`, `crt-1440p`, `crt-4k` or `none`.
-- `renderer`: `opengl` (default, needed for the shader) or `sdl`.
-- `hires`: experimental high-resolution 3D view: `0` (off, default), `2`, `3`
-  or `4`. See above.
-- `scale`, `aspect`, `integer`, `fullscreen`, `width`, `height`. `scale` and
-  `integer` apply when no CRT shader is active.
-- `mouse_speed`
-- `keyboard_flight`: `stick` (default) or `classic`. See *Keyboard flying* above.
-  `keyboard_stick_ramp` and `keyboard_stick_return` set the seconds to full
-  deflection and back to the centre.
-- `key_repeat_rate`, `key_repeat_delay`: the key repeat while a key is held.
-  The defaults are 30 per second and 250 ms.
-- `show_fps`
-- `diagnostic_keys`: `0` (default) or `1`. Turns on the diagnostic keys
-  Ctrl+F2, Ctrl+F3 and Ctrl+F5.
-
-## Building from source
-
-The Windows build is cross-compiled on Linux with mingw-w64 and a static SDL3
-3.2 (see `build.sh`). The emulation layer is in `core/` (a git subtree of
-[ZWZ.DOS.Enhanced.Core](https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core), the core shared by the Enhanced projects).
-SWOTL's own parts are `src/game.c` (the game profile: command line, settings,
-the game's frame routine and throttle) and `src/hires.c` (the high-resolution
-3D view). `core/tools/headless.c` runs the game without a window from a script
-with key presses, mouse clicks and screenshots, for tests; the environment
-variable `LWAC_CLOCK` (seconds since 1970) starts the game's clock at a fixed
-time, so that test runs repeat exactly.
-
-## Licences
-
-- SWOTL Enhanced source code: GPL-3.0-or-later, (c) 2026 Zwarteziel. See
-  `LICENSE`.
-- Nuked-OPL3 (`core/third_party/opl3.c`, `opl3.h`): LGPL-2.1-or-later, (c) Nuke.YKT.
-  See `core/third_party/LICENSE.Nuked-OPL3`.
-- CRT shaders and image adjustments (`core/third_party/dosbox-staging-shaders`): MIT,
-  (c) The DOSBox Staging Team, Hyllian, Tyrells and others. See the README in
-  that folder.
-- SDL3 (linked statically in the Windows build): zlib licence.
-- 8x8 BIOS font (`core/pc/font8x8.inc`): derived from font8x8 by Daniel Hepper
-  (public domain).
-- Secret Weapons of the Luftwaffe is (c) Lucasfilm Games / LucasArts. No game
-  files are included.
+The games themselves are (c) their publishers and are not included.
