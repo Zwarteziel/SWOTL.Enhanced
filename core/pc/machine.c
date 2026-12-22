@@ -1386,6 +1386,9 @@ static void on_present_done(void *host, CPU *c) {
 
 static void pace_hold(Machine *m, CPU *c) {
     double now = now_us(m), iv = 1e6 / m->pace_fps;
+    if (m->pace_free_us > 0 && now > m->pace_free_us && now - m->pace_free_us < 1e6)
+        m->pace_work[m->pace_nwork++ & 63] = now - m->pace_free_us;
+    m->pace_free_us = now < m->pace_next_us ? m->pace_next_us : now;
     if (m->pace_next_us < now - iv) { m->pace_next_us = now; m->pace_late++; } /* too far behind: no catching up */
     if (now < m->pace_next_us) {   /* early: hold the game after this instruction */
         m->pace_until = m->pace_next_us;
@@ -1434,6 +1437,16 @@ void machine_set_frame_rate(Machine *m, double fps) {
     m->pace_fps = fps;
     m->pace_stall = 0;
     m->pace_next_us = 0;
+    m->pace_free_us = 0;
+}
+
+double machine_pace_work(Machine *m) {
+    int n = m->pace_nwork < 64 ? m->pace_nwork : 64;
+    if (n < 16) return 0;
+    double w[64];
+    memcpy(w, m->pace_work, sizeof w);
+    for (int i = 1; i < n; i++) { double v = w[i]; int j = i; while (j > 0 && w[j - 1] > v) { w[j] = w[j - 1]; j--; } w[j] = v; }
+    return w[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1];
 }
 
 

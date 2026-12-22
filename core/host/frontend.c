@@ -137,7 +137,9 @@ static void config_write(const char *path, const Config *c) {
                    "; Fit the frame rate to the monitor, so that every frame stays on the\n"
                    "; screen equally long and the picture moves evenly: frame_rate or the\n"
                    "; nearest rate that divides the refresh rate (60 on 60 and 120 Hz, 72 on\n"
-                   "; 144 Hz). on or off (off: exactly frame_rate)\n"
+                   "; 144 Hz). When the game cannot draw that many (a busy sky), a lower rate\n"
+                   "; that divides the refresh rate (48 on 144 Hz), until it can again. on or\n"
+                   "; off (off: exactly frame_rate)\n"
                    "frame_pacing=%s\n", GAME.fps_help, c->frame_rate, c->frame_pacing ? "on" : "off");
     else if (GAME.default_fps > 0 && GAME.fps_help)
         fprintf(f, "%sframe_rate=%g\n"
@@ -612,6 +614,7 @@ typedef struct {
     int hires_told;        /* "not supported" message shown */
     double refresh;        /* monitor refresh rate (Hz), 0 unknown */
     int pace_n;            /* monitor frames per game frame, 0 = no pacing */
+    int pace_more;         /* of which added because the game cannot keep up (fps_by_clock) */
     double pace_rate;      /* frame rate given to the machine */
     double pace_wall, pace_emu, pace_avg;
     Uint64 refresh_check;
@@ -745,6 +748,23 @@ static void apply_rate(App *a) {
             set_status(a, msg);
             a->refresh_told = (int)a->refresh;
         }
+    }
+    /* a game that moves by the clock and cannot draw its frames that fast
+     * (a busy sky at the CPU speed set) gets a lower rate that still divides
+     * the refresh rate: every frame stays on the screen equally long, and
+     * the picture moves evenly, if less often. Back up when the frames fit
+     * again with room to spare. */
+    if (GAME.fps_by_clock && a->pace_n) {
+        double w = machine_pace_work(a->m), step = 1e6 / a->refresh;
+        int cur = a->pace_n + a->pace_more, need = w > 0 ? (int)ceil(w * 1.05 / step) : 0;
+        if (need > cur) cur = need;
+        else if (cur > a->pace_n && w > 0 && w * 1.2 <= (cur - 1) * step) cur--;
+        int cap = (int)(a->refresh / 15);
+        if (cap < a->pace_n) cap = a->pace_n;
+        if (cur > cap) cur = cap;
+        if (cur < a->pace_n) cur = a->pace_n;
+        a->pace_more = cur - a->pace_n;
+        a->pace_n = cur;
     }
     double r = a->pace_n ? a->refresh / a->pace_n : a->cfg.frame_rate;
     if (r != a->pace_rate) { a->pace_rate = r; set_game_rate(a, r); }
@@ -1808,6 +1828,9 @@ int main(int argc, char **argv) {
     if (a->gl) crtgl_set_monitor(a->gl, a->monitor_ega);
     if (a->gl && a->cfg.white_point > 0) crtgl_set_white_point(a->gl, (float)a->cfg.white_point);
     a->m->ips = a->cfg.mips;
+    /* a game that moves by the clock gets a lower frame rate when it cannot
+     * keep up, not a faster CPU (apply_rate) */
+    if (GAME.fps_by_clock) a->m->pace_boost = 1.0;
     set_game_rate(a, a->cfg.frame_rate);
     a->pace_rate = a->cfg.frame_rate;
     a->m->post_fx = a->cfg.sky_bands;
