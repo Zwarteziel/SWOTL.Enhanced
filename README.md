@@ -3,7 +3,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.23
+Version 0.2.24
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -262,7 +262,9 @@ Limits of this first version:
   the game draws as many frames as the CPU allows (about 90), and the monitor
   shows one or two of them per refresh by turns. With `frame_pacing=on`
   (default) it is fitted to the monitor: 60 on a 60 or 120 Hz monitor, 72 on
-  144 Hz. `frame_rate=0`: as many as the CPU allows.
+  144 Hz. When the game cannot draw that many (a busy sky at the CPU speed set),
+  it gets a lower rate that still fits the monitor (48 on 144 Hz) until it can
+  again; a higher `mips` raises it. `frame_rate=0`: as many as the CPU allows.
 - `detail`: ground detail, 1 to 5.
 - `advanced`: advanced flight controls (rudder).
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
