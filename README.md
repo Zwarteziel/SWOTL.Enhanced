@@ -3,7 +3,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.24
+Version 0.2.25
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -36,7 +36,7 @@ _Controls_
 _Gameplay_
 - **Speed** The title bar shows the game's speed (`speed`): emulated time against real time. At 100% the game runs as fast as on a real PC.
 
-- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle. The flight view is held at 60 frames per second (72 on a 144 Hz monitor), so that the picture moves evenly (`frame_rate`).
+- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle. The flight view is held at 60 frames per second (48 on a 144 Hz monitor), each exactly as long as the next on the game's timer, so that the picture moves evenly (`frame_rate`).
 
 - **Mouse** The mouse is captured when you click in the window.
 
@@ -258,13 +258,15 @@ Limits of this first version:
 - `mips`: the highest emulated CPU speed. The default is 40. About 20 is a fast
   486. More speed gives a smoother 3D view.
 - `frame_rate`: frames per second in the flight view, 60 by default. It does not
-  change the speed of the game, only how evenly the picture moves: without it
-  the game draws as many frames as the CPU allows (about 90), and the monitor
-  shows one or two of them per refresh by turns. With `frame_pacing=on`
-  (default) it is fitted to the monitor: 60 on a 60 or 120 Hz monitor, 72 on
-  144 Hz. When the game cannot draw that many (a busy sky at the CPU speed set),
-  it gets a lower rate that still fits the monitor (48 on 144 Hz) until it can
-  again; a higher `mips` raises it. `frame_rate=0`: as many as the CPU allows.
+  change the speed of the game, only how evenly the picture moves. The game
+  counts time in ticks of its own 237 Hz timer; with `frame_pacing=on`
+  (default) the rate is fitted to the monitor and to that timer, which then
+  runs about 1% faster, so that every frame lasts exactly the same number of
+  ticks: 60 on a 60 or 120 Hz monitor (4 ticks), 48 on 144 Hz (5 ticks; 72
+  would be 3, 3 and 4 ticks by turns, and the fields would tremble). When the
+  game cannot draw that many (a busy sky at the CPU speed set), it gets a lower
+  rate until it can again; a higher `mips` helps. `frame_rate=0`: as many as
+  the CPU allows.
 - `detail`: ground detail, 1 to 5.
 - `advanced`: advanced flight controls (rudder).
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
