@@ -135,11 +135,12 @@ static void config_write(const char *path, const Config *c) {
     if (GAME.default_fps > 0 && GAME.fps_help && GAME.fps_by_clock)
         fprintf(f, "%sframe_rate=%g\n"
                    "; Fit the frame rate to the monitor, so that every frame stays on the\n"
-                   "; screen equally long and the picture moves evenly: frame_rate or the\n"
-                   "; nearest rate that divides the refresh rate (60 on 60 and 120 Hz, 72 on\n"
-                   "; 144 Hz). When the game cannot draw that many (a busy sky), a lower rate\n"
-                   "; that divides the refresh rate (48 on 144 Hz), until it can again. on or\n"
-                   "; off (off: exactly frame_rate)\n"
+                   "; screen equally long and the picture moves evenly: the nearest rate that\n"
+                   "; divides the refresh rate and fits the game's own timer, which then runs\n"
+                   "; up to 2%% faster or slower so that every frame lasts the same number of\n"
+                   "; its ticks (60 on 60 and 120 Hz, 48 on 144 Hz). When the game cannot draw\n"
+                   "; that many (a busy sky), a lower rate until it can again. on or off (off:\n"
+                   "; exactly frame_rate)\n"
                    "frame_pacing=%s\n", GAME.fps_help, c->frame_rate, c->frame_pacing ? "on" : "off");
     else if (GAME.default_fps > 0 && GAME.fps_help)
         fprintf(f, "%sframe_rate=%g\n"
@@ -766,6 +767,25 @@ static void apply_rate(App *a) {
         a->pace_more = cur - a->pace_n;
         a->pace_n = cur;
     }
+    /* Such a game counts the time in ticks of its own timer (SWOTL: 237 Hz).
+     * At 72 frames per second that is 3.3 ticks per frame: 3, 3 and 4 by
+     * turns, and the world moves by uneven steps (the fields tremble). So
+     * the rate goes to one with a whole number of ticks per frame, with the
+     * timer at most 2% faster or slower to make it fit exactly (60 frames,
+     * 4 ticks at 240 Hz; 48 on 144 Hz, 5 ticks), and the frames are locked
+     * to the ticks. No such rate within two steps: as before, unlocked. */
+    int lock = 0; double scale = 1.0;
+    if (GAME.fps_by_clock && a->pace_n && machine_in_3d(a->m)) {
+        double th = machine_timer_hz(a->m);
+        for (int n = a->pace_n; n <= a->pace_n + 2 && th > 30; n++) {
+            double fps = a->refresh / n;
+            int k = (int)(th / fps + 0.5);
+            if (k < 1) continue;
+            double sc = k * fps / th;
+            if (fabs(sc - 1.0) <= 0.02) { a->pace_n = n; lock = k; scale = sc; break; }
+        }
+    }
+    machine_set_tick_lock(a->m, scale, lock);
     double r = a->pace_n ? a->refresh / a->pace_n : a->cfg.frame_rate;
     if (r != a->pace_rate) { a->pace_rate = r; set_game_rate(a, r); }
 }
