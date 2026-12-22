@@ -133,6 +133,15 @@ const GameInfo GAME = {
     .key_note = key_note,
     .joy_autocal = 1,
     .scan = scan,
+    .default_fps = 60,
+    .fps_by_clock = 1,
+    .fps_help = "; Frames per second in the flight view. SWOTL moves by the clock: the frame\n"
+                "; rate does not change the speed of the game, only how evenly the picture\n"
+                "; moves. Without it the game draws as many frames as the CPU allows (about\n"
+                "; 90 at mips=40), and a 60 Hz monitor then shows one or two of them per\n"
+                "; refresh by turns: the picture moves by uneven steps. 60 (default) gives\n"
+                "; one frame per refresh on a 60 Hz monitor, two on 120 Hz. 0 = as many as\n"
+                "; the CPU allows\n",
     .throttle = throttle,
     .view = &swotl_view,
     .view_help = "; hires (experimental): draw the 3D view (ground, roads, buildings) at a\n"

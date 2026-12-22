@@ -3,7 +3,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.22
+Version 0.2.23
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -36,7 +36,7 @@ _Controls_
 _Gameplay_
 - **Speed** The title bar shows the game's speed (`speed`): emulated time against real time. At 100% the game runs as fast as on a real PC.
 
-- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle.
+- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle. The flight view is held at 60 frames per second (72 on a 144 Hz monitor), so that the picture moves evenly (`frame_rate`).
 
 - **Mouse** The mouse is captured when you click in the window.
 
@@ -257,6 +257,12 @@ Limits of this first version:
 
 - `mips`: the highest emulated CPU speed. The default is 40. About 20 is a fast
   486. More speed gives a smoother 3D view.
+- `frame_rate`: frames per second in the flight view, 60 by default. It does not
+  change the speed of the game, only how evenly the picture moves: without it
+  the game draws as many frames as the CPU allows (about 90), and the monitor
+  shows one or two of them per refresh by turns. With `frame_pacing=on`
+  (default) it is fitted to the monitor: 60 on a 60 or 120 Hz monitor, 72 on
+  144 Hz. `frame_rate=0`: as many as the CPU allows.
 - `detail`: ground detail, 1 to 5.
 - `advanced`: advanced flight controls (rudder).
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
