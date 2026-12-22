@@ -78,6 +78,12 @@ typedef struct GameInfo {
      * game that runs per frame keeps its speed when the screen gets busy;
      * 0 = off */
     double default_fps;
+    /* 1 = the game moves by the clock, not per frame (it is only smoother
+     * with more frames): frame_rate then only makes the picture move evenly,
+     * frame_pacing may use any rate that divides the monitor's refresh rate
+     * (not only one within 12% of frame_rate), and Ctrl+F11/F12 keep
+     * adjusting the CPU speed */
+    int fps_by_clock;
     /* 1 = the game waits for the vertical retrace once per frame (as many
      * action games do): frame_rate then sets the emulated monitor's refresh
      * rate instead of holding the frame-present routine, and the CPU sleeps

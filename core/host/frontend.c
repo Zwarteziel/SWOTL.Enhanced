@@ -132,7 +132,14 @@ static void config_write(const char *path, const Config *c) {
     else
         fprintf(f, "; Higher gives a smoother 3D view.\n");
     fprintf(f, "mips=%g\n", c->mips);
-    if (GAME.default_fps > 0 && GAME.fps_help)
+    if (GAME.default_fps > 0 && GAME.fps_help && GAME.fps_by_clock)
+        fprintf(f, "%sframe_rate=%g\n"
+                   "; Fit the frame rate to the monitor, so that every frame stays on the\n"
+                   "; screen equally long and the picture moves evenly: frame_rate or the\n"
+                   "; nearest rate that divides the refresh rate (60 on 60 and 120 Hz, 72 on\n"
+                   "; 144 Hz). on or off (off: exactly frame_rate)\n"
+                   "frame_pacing=%s\n", GAME.fps_help, c->frame_rate, c->frame_pacing ? "on" : "off");
+    else if (GAME.default_fps > 0 && GAME.fps_help)
         fprintf(f, "%sframe_rate=%g\n"
                    "; Fit the frame rate to the monitor, so that every frame stays on the\n"
                    "; screen equally long and the picture moves evenly: the nearest rate that\n"
@@ -731,7 +738,7 @@ static void apply_rate(App *a) {
         int n = (int)(a->refresh / a->cfg.frame_rate + 0.5);
         if (n < 1) n = 1;
         double off = fabs(a->refresh / n / a->cfg.frame_rate - 1.0);
-        if (off <= 0.12) a->pace_n = n;   /* 27 on 60 Hz (30) and 30 on 100 Hz (33.3) are 11% off */
+        if (off <= 0.12 || GAME.fps_by_clock) a->pace_n = n;   /* 27 on 60 Hz (30) and 30 on 100 Hz (33.3) are 11% off */
         if (!a->pace_n && a->refresh_told != (int)a->refresh) {
             char msg[128];
             snprintf(msg, sizeof msg, "Frame pacing off: no frame rate near %g fits %.0f Hz", a->cfg.frame_rate, a->refresh);
@@ -1909,7 +1916,7 @@ int main(int argc, char **argv) {
                     break;
                 }
                 if ((sc == SDL_SCANCODE_F11 || sc == SDL_SCANCODE_F12) && (e.key.mod & SDL_KMOD_CTRL)) {
-                    if (down && a->cfg.frame_rate > 0) {
+                    if (down && a->cfg.frame_rate > 0 && !GAME.fps_by_clock) {
                         /* frames are paced: the frame rate is the game speed */
                         if (GAME.fps_step > 0) a->cfg.frame_rate += sc == SDL_SCANCODE_F12 ? GAME.fps_step : -GAME.fps_step;
                         else a->cfg.frame_rate = SDL_round(a->cfg.frame_rate * (sc == SDL_SCANCODE_F12 ? 1.1 : 1 / 1.1));
