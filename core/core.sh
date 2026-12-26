@@ -14,7 +14,7 @@ if [ "${CORE_CPU:-}" = "386" ]; then
 else
   CORE_CPU_SRC="$C/pc/cpu86.c"
 fi
-CORE_PC_SRC="$C/pc/machine.c $C/pc/hle.c $C/pc/ems.c $C/pc/iso9660.c $C/pc/dots.c $CORE_CPU_SRC $C/third_party/opl3.c"
+CORE_PC_SRC="$C/pc/machine.c $C/pc/hle.c $C/pc/ems.c $C/pc/iso9660.c $C/pc/dots.c $C/pc/sprites.c $CORE_CPU_SRC $C/third_party/opl3.c"
 CORE_HOST_SRC="$C/host/frontend.c $C/host/crt_gl.c $C/host/recorder.c"
 CORE_SRC="$CORE_HOST_SRC $CORE_PC_SRC"
 CORE_HEADLESS_SRC="$C/tools/headless.c $CORE_PC_SRC"
