@@ -23,7 +23,7 @@ _Graphics_
 
 - **Detailed aircraft** The game gets the 560K of expanded memory (EMS) its manual recommends. It then loads its large pictures of the aircraft, with twice the detail close by, and keeps the cockpit views in memory. `ems=0` gives the game of a PC without it.
 
-- **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file).
+- **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file; `ground_dots_spacing` sets the distance between them (120 feet by default, 80 to 2000).
 
 - **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
 

@@ -1868,9 +1868,10 @@ static void dot_emit(void *v, double wx, double wy, double r, double alpha) {
     if (hx < -8 || hy < -8 || hx > d->w + 8 || hy > d->h + 8) return;
     dots_disc(d->px, d->stride, d->w, d->h, d->mask, hx, hy, rp, (float)alpha, d->dark);
 }
-static void draw_dots(const HFrame *f, int n, int grid, uint32_t *px, int stride, int w, int h, const uint8_t *mask) {
+static void draw_dots(const HFrame *f, int n, int grid, int spacing, uint32_t *px, int stride, int w, int h, const uint8_t *mask) {
     DotsCfg c;
     dots_defaults(&c, 1.0 / 12);   /* the world is in inches */
+    if (spacing > 0) c.spacing = spacing * 12.0;
     if (grid) c.jitter = 0;
     DotCtx d = {f, n, px, stride, w, h, mask, c.dark};
     dots_ground(&c, f->cam[0], f->cam[1], f->cam[2], dot_emit, &d);
@@ -2358,7 +2359,7 @@ screen:;
             }
         }
     }
-    if (dots) draw_dots(f, n, !m->dots_random, out + (size_t)sy * n * OW + (size_t)sx * n, (int)OW, HW, HH, h->dmask);
+    if (dots) draw_dots(f, n, !m->dots_random, m->dots_spacing, out + (size_t)sy * n * OW + (size_t)sx * n, (int)OW, HW, HH, h->dmask);
 #undef SCR
     return 1;
 }
