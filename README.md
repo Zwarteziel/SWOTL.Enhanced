@@ -217,6 +217,13 @@ computed a second time, with more precision, by running the game's own
 projection routine again on the side with a 64 times larger focal length.
 Anything it does not recognise is taken from the game's own picture.
 
+In a bank the game draws the ground on rows that it shifts to follow the
+horizon, with slopes in steps of 0.35 degrees and from a horizon rounded to
+whole pixels. The horizon and all of the ground jumped up and down by a pixel
+or two from frame to frame. In the high-resolution view the horizon is worked
+out from the game's camera (including that it sinks a little with the height),
+and the ground is laid along that line, so both turn smoothly.
+
 The aircraft are not shapes but pictures: 51 views of each, which the game
 picks by angle and scales by distance. SWOTL Enhanced draws the same view
 again from the large set of pictures, also far away, where the game uses its

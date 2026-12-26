@@ -56,7 +56,7 @@ typedef struct { float x1, y1, x2, y2; int32_t ix1, iy1, ix2, iy2; uint16_t ord;
  * pointing down) to the renderer's frame: u = m0*x + m1*row + m2 (along a
  * scanline), v = m3*x + m4*row + m5 (the scanline, y up). vtop: its first
  * scanline, just below the horizon. col = 1: no mapping (left as drawn). */
-typedef struct { uint8_t type, col, orient, trk; uint16_t n; uint32_t first; float t0, t1; float m[6], vtop, refx, refy; int16_t refix, refiy; } HItem;
+typedef struct { uint8_t type, col, orient, trk; uint16_t n; uint32_t first; float t0, t1; float m[6], vtop; } HItem;
 typedef struct { float x, y; } HVert;
 
 typedef struct {
@@ -73,9 +73,10 @@ typedef struct {
     float bot;           /* buffer row = bot - y */
     double time_us;
     uint64_t serial;
-    /* the precise horizon minus the game's in this frame (set at 7B09 and
-     * used by the projection as well as for drawing); hshift_ok = 0: none */
-    float hshift; int hshift_ok;
+    /* the precise mapping of the screen to the frame of the ground renderer
+     * (as HItem.m, see ground_frame) and the scanline of the horizon in it;
+     * gd_ok = 0: not known */
+    float gd[6], ghz; int gd_ok;
     /* pixels written by the scanline renderer (the visible ground), at the
      * game's resolution, for buffer segment gseg */
     uint8_t gmask[320 * VIEW_MAX], gval[320 * VIEW_MAX];
@@ -152,14 +153,6 @@ struct Hires {
     uint8_t wmap[320 * VIEW_MAX]; /* CPU write tracking map */
     uint16_t wtag[320 * VIEW_MAX]; /* scanline of each pixel the ground renderer wrote */
     int gitem;           /* ground item being rendered, -1 = none */
-    float kref; int kref_n; /* horizon below the point ahead (learned at 7B09) */
-    float kprev; int kprev_ok;
-    float hz_last; int hz_ok; /* the horizon last used (hysteresis) */
-    /* the last measured mapping of the ground renderer (see fit_ground) */
-    float lastm[6]; int lastm_ok; uint8_t lastm_orient;
-    /* the precise horizon minus the game's, for the reference values of
-     * the projection's long route in this frame (see 7B09) */
-    float f0_shift;
     /* [22EC] of this frame: the game's value and the precise one at scale
      * SB_N (see rerun_projection) */
     int32_t ec_game, ec_n; int ec_ok;
@@ -457,12 +450,9 @@ static void rerun_projection(Hires *h, Machine *m, CPU *c) {
     int32_t ec = (h->ec_ok && ec_game == h->ec_game) ? h->ec_n : ec_game * N;
     ww(mem, ds + 0x22EC, (uint16_t)ec); ww(mem, ds + 0x22EE, (uint16_t)((uint32_t)ec >> 16));
     int32_t f0 = rd32(mem, ds + 0x22F0);
-    /* the game ties the far ground to its horizon through [22F0], a whole
-     * pixel that it rounds from the point straight ahead; that rounding
-     * flips from frame to frame in a bank, and the whole far ground
-     * jumped up and down with it. The precise horizon is used instead
-     * (the same one the redrawn horizon follows) */
-    int32_t f1 = (int32_t)lround(N * (f0 + h->f0_shift - cy) + cy);
+    /* the far ground is placed relative to the game's horizon [22F0], which
+     * is a whole pixel; that is the frame's own zero (see ground_frame) */
+    int32_t f1 = (int32_t)lround(N * (f0 - cy) + cy);
     ww(mem, ds + 0x22F0, (uint16_t)f1); ww(mem, ds + 0x22F2, (uint16_t)((uint32_t)f1 >> 16));
 
     /* near call to 6667 that returns to where we are now */
@@ -470,11 +460,10 @@ static void rerun_projection(Hires *h, Machine *m, CPU *c) {
     ww(mem, ss + c->r[SP], ip);
     c->ip = 0x6667;
     int n = 0;
-    int fpath = 0, lpath = 0, ecset = 0;
+    int fpath = 0, ecset = 0;
     while (n < 20000 && !(c->ip == ip && c->r[SP] == save.r[SP] && c->s[CS] == save.s[CS])) {
         cpu_step(c); n++;
         if (c->ip == 0x6806) fpath = 1;
-        if (c->ip == 0x6806 || c->ip == 0x6811) lpath = 1;
         if (c->ip == 0x69F2) ecset = 1;
     }
     if (ecset && n < 20000) { h->ec_n = rd32(mem, ds + 0x22EC); h->ec_game = ec_game; h->ec_ok = 1; }
@@ -508,7 +497,7 @@ static void rerun_projection(Hires *h, Machine *m, CPU *c) {
      * such points to the game's value now and then, and they would
      * tremble. */
     if (fabs(fx - x1) > 2.5) fx = x1;
-    if (fabs(fy - y1 - (lpath ? h->f0_shift : 0.f)) > 2.5) fy = y1 + 0.5;
+    if (fabs(fy - y1) > 2.5) fy = y1 + 0.5;
     hash_put(h, x1, y1, (float)fx, (float)fy);
     record_proj(h, x1, y1, (float)fx, (float)fy);
 }
@@ -757,8 +746,62 @@ static void fit_ground(Hires *h, HItem *it, int rows) {
     it->m[0] = u[0]; it->m[1] = u[1]; it->m[2] = u[2] == 1 ? (float)W : (u[2] == 2 ? (float)rows : 0.f);
     it->m[3] = (float)p[0]; it->m[4] = (float)p[1]; it->m[5] = (float)p[2] + V_OFF;
     it->col = 0;
-    memcpy(h->lastm, it->m, sizeof h->lastm);
-    h->lastm_ok = 1; h->lastm_orient = it->orient;
+}
+
+/* The ground renderer's frame, precisely. In a bank the game keeps the
+ * points of the ground as a distance below the horizon, measured along the
+ * screen's columns (up to 45 degrees of bank) or rows (beyond), from the
+ * scanline of its horizon [22F0]; the renderer then shifts every column or
+ * row by a table to get the slope. That table has only 256 slopes per
+ * quarter turn (4931: 0.35 degrees apart) and turns about the side of the
+ * view, and the horizon it starts from goes through a point rounded to whole
+ * pixels: so in a bank the horizon, and all of the ground with it, jumped up
+ * and down by a pixel or two from frame to frame. The horizon follows
+ * exactly from the camera (the matrix gives it before the roll, Y = Yh; C
+ * and S turn it); with the frame laid along that line the horizon and the
+ * ground are where they belong. */
+/* where the game's horizon lies on average from the exact line, in pixels
+ * (measured over 9000 frames in all banks; the last two are the shift of a
+ * pixel up and half a pixel aside that the lines have too, LINE_OX/OY) */
+#define GK_0 -0.5f
+#define GK_S 0.4f
+#define GK_C -1.05f
+static void ground_frame(Hires *h, HFrame *f, const uint8_t *mem, uint32_t ds) {
+    f->gd_ok = 0;
+    if (!rw(mem, ds + 0x233E)) return;   /* ground detail off: no frame */
+#define SG_(o) ((int16_t)rw(mem, ds + (o)) < 0 ? -1.0 : 1.0)
+#define MG_(o) (rw(mem, ds + (o)) / 65536.0)
+    const double asp = 233 / 256.0;
+    double a_y = MG_(0x2252) * SG_(0x2262), a_z = MG_(0x2254) * SG_(0x2264);
+    double C = MG_(0x2270) * SG_(0x2274), S = MG_(0x226E) * SG_(0x2272) * asp;
+#undef SG_
+#undef MG_
+    double len = sqrt(C * C + S * S);
+    if (a_y < 0.01 || len < 0.5) return;
+    /* the horizon goes through a point of the ground far ahead ([22AE],
+     * [22B2]), so it sinks with the height: 2 pixels at 20,000 feet */
+    double dx = (double)rd32(mem, ds + 0x22AE) - rd32(mem, ds + 0x2276), dy = (double)rd32(mem, ds + 0x22B2) - rd32(mem, ds + 0x227A);
+    double far = sqrt(dx * dx + dy * dy), dip = 0;
+    if (far > 1e6) dip = rd32(mem, ds + 0x227E) / far;
+    if (dip < 0 || dip > 0.1) dip = 0;
+    if (a_y - dip * a_z < 0.01) return;
+    double Yh = -180.0 * (a_z + dip * a_y) / (a_y - dip * a_z);
+    int orient = rw(mem, ds + 0x25D0) & 7, rows = (int16_t)rw(mem, ds + 0x2591);
+    double cx = (int16_t)rw(mem, ds + 0x2587) + (int16_t)rw(mem, ds + 0x2310);
+    double cy = -(double)(int16_t)rw(mem, ds + 0x2314) + (int16_t)rw(mem, ds + 0x2595) + (int16_t)rw(mem, ds + 0x2312);
+    double rc = (int16_t)rw(mem, ds + 0x2593) + 1.5 - cy;
+    /* pixels from the horizon to the middle of the view, > 0 in the sky */
+    double d = -Yh * asp / len + GK_0 + (GK_S * S + GK_C * C) / len;
+    /* one scanline per row (or per column) */
+    double unit = orient < 4 ? fabs(C) : fabs(S);
+    if (unit < 0.3) return;
+    double a = -S / unit, b = -C / unit, hz = (int16_t)rw(mem, ds + 0x22F0);
+    const float *u = ORIENT_U[orient];
+    f->gd[0] = u[0]; f->gd[1] = u[1]; f->gd[2] = u[2] == 1 ? (float)h->vw : (u[2] == 2 ? (float)rows : 0.f);
+    f->gd[3] = (float)a; f->gd[4] = (float)b;
+    f->gd[5] = (float)(hz + d * len / unit - a * cx - b * rc);
+    f->ghz = (float)hz;
+    f->gd_ok = 1;
 }
 
 /* a byte the game can read, also through the EMS page frame */
@@ -946,34 +989,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
 
         break;
     }
-    case 0x7B09: {
-        /* 7A7C has set the game's horizon for this frame ([2338], and
-         * [22F0] for the long route of the projection). Upright, the
-         * precise horizon is the point straight ahead plus the learned
-         * distance (see hires_compose, which does the same). */
-        h->f0_shift = 0.f;
-        int orient = rw(mem, ds + 0x25D0) & 7;
-        if (!h->lastm_ok || orient > 1 || h->lastm_orient != orient || !rw(mem, ds + 0x233E)) break;
-        float vtop = (int16_t)rw(mem, ds + 0x2338), bot = (int16_t)rw(mem, ds + 0x2593) + 1.5f;
-        HVert q = lookup(h, (int16_t)rw(mem, ds + 0x2304), (int16_t)rw(mem, ds + 0x2306));
-        float vref = h->lastm[3] * q.x + h->lastm[4] * (bot - q.y) + h->lastm[5], k = vtop - vref;
-        /* the distance between the point ahead and the game's horizon,
-         * learned as a running mean; in a bank the game's rounding flips
-         * from frame to frame, so two frames at a time */
-        if (!h->kref_n || fabsf(k - h->kref) > 2.f) { h->kref = k; h->kref_n = 0; h->kprev_ok = 0; }
-        float kp = h->kprev_ok ? 0.5f * (k + h->kprev) : k;
-        h->kprev = k; h->kprev_ok = 1;
-        h->kref += (kp - h->kref) / (float)(h->kref_n < 30 ? ++h->kref_n : 30);
-        float hz = vref + h->kref;
-        /* the precise point is known to 1/64 pixel and the game moves it a
-         * little back and forth from frame to frame; such small changes
-         * would make the shading bands along the horizon flicker, so the
-         * horizon only follows changes of more than 1/20 pixel */
-        if (h->hz_ok && fabsf(hz - h->hz_last) < 0.05f && fabsf(h->hz_last - vtop) <= 1.5f) hz = h->hz_last;
-        else { h->hz_last = hz; h->hz_ok = 1; }
-        if (fabsf(hz - vtop) <= 1.5f) { h->f0_shift = hz - vtop; f->hshift = h->f0_shift; f->hshift_ok = 1; }
-        break;
-    }
+    case 0x7B09: ground_frame(h, f, mem, ds); break;
     case 0x7621: {
         h->gitem = -1;
         if (h->dots_ok) {
@@ -1006,12 +1022,6 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
                 it->first = (uint32_t)h->pass_start; it->n = (uint16_t)(f->ne - h->pass_start);
                 it->orient = (uint8_t)(rw(mem, ds + 0x25D0) & 7);
                 it->vtop = (int16_t)rw(mem, ds + 0x2338);
-                /* the game builds its horizon from the projected point
-                 * ([2304], [2306]) straight ahead; its precise position
-                 * lets the horizon move smoothly (see hires_compose) */
-                it->refix = (int16_t)rw(mem, ds + 0x2304); it->refiy = (int16_t)rw(mem, ds + 0x2306);
-                HVert q = lookup(h, it->refix, it->refiy);
-                it->refx = q.x; it->refy = q.y;
                 it->col = 1;
                 /* with ground detail off ([233E] = 0, Alt+G) the ground is
                  * drawn plainly, without this frame: left as drawn */
@@ -1262,8 +1272,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
     memset(f->lmask, 0, sizeof f->lmask);
     h->pass_start = 0;
     h->pending_poly = h->pending_line = -1;
-    h->f0_shift = 0.f;
-    f->hshift_ok = 0;
+    f->gd_ok = 0;
     h->ec_ok = 0;
     h->gen++;
 }
@@ -1593,7 +1602,9 @@ static float shape_height(const HEdge *e, int n) {
  * lies in that frame. */
 static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target *t, int mark, const int8_t *shade) {
     const HEdge *e = f->edges + it->first;
-    const float *gm = it->m;
+    /* compared with the game's pixels in the game's own frame, painted in
+     * the precise one */
+    const float *gm = !mark && f->gd_ok ? f->gd : it->m;
     int n = it->n, s = t->s;
     float ymin = 1e9f, ymax = -1e9f;
     for (int i = 0; i < n; i++) {
@@ -2224,21 +2235,10 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
      * exact horizon line instead of at the game's pixels. Only when the
      * mapping and the renderer's pixels are known. */
     memset(h->bgk1, BG_GAME, (size_t)W * vh);
-    float gvh = gvtop + HZ_V, gshift = 0;
-    /* upright, the game builds its horizon through the projected point
-     * straight ahead, rounded to whole pixels, so it jumps a pixel now and
-     * then. The precise point gives a smooth horizon, a fixed number of
-     * scanlines from the point; that number depends on the aircraft and
-     * view, so it is learned as the running mean of the game's own
-     * horizon. */
-    for (int i = 0; i < f->ni; i++) {
-        const HItem *gi = &f->items[i];
-        if (gi->type != IT_GROUND || gi->col || gi->orient > 1) { continue; }
-        /* the shift worked out at 7B09 for this frame, which the
-         * projection used too (so the far ground and the horizon agree) */
-        if (f->hshift_ok) gshift = f->hshift;
-    }
-    gvh += gshift;
+    /* the frame to paint in: gm is the game's own, measured from its pixels,
+     * and tells which pixel is what; dm is the precise one (ground_frame) */
+    const float *dm = f->gd_ok ? f->gd : gm;
+    float gvh = f->gd_ok ? f->ghz : gvtop + HZ_V;
     int precise = gfound && f->gok && gbase >= 0;
     /* sky colour per scanline of the renderer's frame (see below) */
     static uint8_t skytab[SHADE_N];
@@ -2258,14 +2258,14 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                 for (int dy = -3; dy <= 3 && !v; dy++) { int yy = r + dy; if (yy >= 0 && yy < vh && rowmax[yy * W + x]) v = 1; }
                 near[r * W + x] = (uint8_t)v;
             }
-        float band = 0.5f * (fabsf(gm[3]) + fabsf(gm[4])) + 1.5f;
+        float band = 0.5f * (fabsf(dm[3]) + fabsf(dm[4])) + (f->gd_ok ? 2.5f : 1.5f);
         /* how far the scanline changes within one game pixel */
         float dv = 0.5f * (fabsf(gm[3]) + fabsf(gm[4]));
         for (int r = 0; r < vh; r++)
             for (int x = 0; x < W; x++) {
                 int i = r * W + x;
-                float v = map_v(gm, x + 0.5f, r + 0.5f), d = v - gvh;
-                int bare = BARE(ground_row(v - gshift)), bare1 = BARE(ground_row(v));
+                float v = map_v(gm, x + 0.5f, r + 0.5f), d = map_v(dm, x + 0.5f, r + 0.5f) - gvh;
+                int bare1 = BARE(ground_row(v)), bare = bare1;
                 /* the ground the renderer drew here, also where a line or
                  * object of the game has drawn over it since: taking the
                  * game's pixels (or a neighbour) there brings back its whole
@@ -2307,7 +2307,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                     else if (x + dd < W && h->bgk1[i + dd] == BG_GAME && !f->gmask[i + dd] && !h->other1[i + dd]) best = i + dd;
                 }
                 h->sky1[i] = best >= 0 ? src[best] : r > 0 ? (h->bgk1[i - W] == BG_HORIZON ? h->sky1[i - W] : h->bg1[i - W]) : src[i];
-                if (map_v(gm, x + 0.5f, r + 0.5f) >= gvh) h->bg1[i] = h->sky1[i];
+                if (map_v(dm, x + 0.5f, r + 0.5f) >= gvh) h->bg1[i] = h->sky1[i];
             }
         /* the sky at the higher resolution. The game draws it in bands
          * parallel to the horizon, one colour per scanline of the
@@ -2322,7 +2322,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             for (int i = 0; i < W * vh; i++) {
                 if (f->gmask[i] || h->cov1[i]) continue;
                 float v = map_v(gm, i % W + 0.5f, i / W + 0.5f);
-                if (v < gvh) continue;
+                if (v < gvtop) continue;
                 uint16_t *c = sc[ground_row(v)] + src[i];
                 if (*c < 65535) (*c)++;
             }
@@ -2359,7 +2359,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                         int behind = h->cov1[i] && f->own_ok && hires_aircraft && f->own[i] >= OWN_ITEM;
                         if (h->bgk1[i] != BG_GAME || f->gmask[i] || (h->cov1[i] && !behind)) continue;
                         float v = map_v(gm, x + 0.5f, r + 0.5f);
-                        if (v < gvh) continue;
+                        if (v < gvtop) continue;
                         int g = ground_row(v);
                         if (g < lo || g > hi + 1) continue;
                         if (behind || src[i] == skytab[g] || src[i] == skytab[ground_row(v - dv)] || src[i] == skytab[ground_row(v + dv)])
@@ -2416,14 +2416,14 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         for (int x = 0; x < W; x++) {
             if (k[x] == BG_GAME) { memset(d + x * n, b[x], (size_t)n); memset(ds + x * n, cv[x] ? SRC_FILL : SRC_GAME, (size_t)n); continue; }
             for (int xx = 0; xx < n; xx++) {
-                float X = (x * n + xx + 0.5f) / n, v = map_v(gm, X, R);
+                float X = (x * n + xx + 0.5f) / n, v = map_v(dm, X, R);
                 int ground = k[x] == BG_GROUND || (k[x] == BG_HORIZON && v < gvh);
-                d[x * n + xx] = ground ? (uint8_t)BARE(ground_row(v - gshift)) : skyok ? skytab[ground_row(v - gshift)] : sk[x];
+                d[x * n + xx] = ground ? (uint8_t)BARE(ground_row(v)) : skyok ? skytab[ground_row(v)] : sk[x];
                 ds[x * n + xx] = ground ? SRC_BARE : SRC_SKY;
             }
         }
     }
-    Target tn = {h->hidx, HW, HH, n, f->bot, f->gmask, precise ? h->bgk1 : NULL, gm, gvh, precise ? gshift : 0.f, h->hsrc};
+    Target tn = {h->hidx, HW, HH, n, f->bot, f->gmask, precise ? h->bgk1 : NULL, dm, gvh, 0.f, h->hsrc};
     memset(h->bmask, 0, need);
     draw_items(h, f, &tn, 0, shade);
     for (int r = 0; r < vh; r++)
@@ -2435,7 +2435,7 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                 }
     /* the strip below the horizon (upright only, where the precise
      * horizon is known) */
-    if (precise && f->hshift_ok && m->hires_hold) hold_strip(h, h->hidx, h->hsrc, HW, HH, n, gm, gvh);
+    if (precise && f->gd_ok && m->hires_hold) hold_strip(h, h->hidx, h->hsrc, HW, HH, n, dm, gvh);
     else h->hold_ok = 0;
     h->hidx_serial = f->serial; h->hidx_n = n;
     if (dbg_on()) {
