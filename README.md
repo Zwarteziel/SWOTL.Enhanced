@@ -3,7 +3,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.25
+Version 0.2.32
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -38,11 +38,21 @@ _Controls_
 _Gameplay_
 - **Speed** The title bar shows the game's speed (`speed`): emulated time against real time. At 100% the game runs as fast as on a real PC.
 
-- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle. The flight view is held at 60 frames per second (48 on a 144 Hz monitor), each exactly as long as the next on the game's timer, so that the picture moves evenly (`frame_rate`).
+- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle. The flight view is held at 60 frames per second (48 on a 144 Hz monitor), each exactly as long as the next on the game's timer, so that the picture moves evenly (`frame_rate`, `frame_pacing`; Ctrl+R).
 
 - **Mouse** The mouse is captured when you click in the window.
 
 - **Modified game copies** Some copies of SWOTL have a modified `NOTCAMP.OVL` that only works when the program is loaded at certain memory addresses. SWOTL Enhanced loads the game at an address where it works, so you get the *Choose a side* screen and clean menu text, just as in DOSBox. Unmodified copies are not affected.
+
+## New since v0.2.25
+
+- **Aircraft in high res mode** Aircraft, smoke, fire, explosions and parachutes are drawn at the high resolution, from the game's large set of pictures, with smooth edges and smooth movement (`hires_aircraft`).
+- **Smooth horizon and ground in high res mode** While banking, the horizon and the ground no longer jump up and down from frame to frame.
+- **Expanded memory (EMS)** The game loads its large pictures of the aircraft, also in the normal 320x200 mode (`ems`).
+- **CPU speed** The default is now 60 MIPS instead of 40, so that the flight view keeps its frame rate in a busy sky. An existing ini file keeps its own value (`mips`).
+- **Frame pacing** Ctrl+R switches `frame_pacing` while you fly. Off now holds 60 frames per second with even steps on monitors that 60 does not fit, such as 144 Hz.
+- **Ground dots** The distance between the dots can be set (`ground_dots_spacing`).
+- **Fixed** Stuttering sound, and moments where the game ran faster than 100%, on some monitors.
 
 ## Installation
 
@@ -66,7 +76,7 @@ comments in the file are not carried over.
 | F12 | Screenshot (`swotlNNNN.bmp`) |
 | Ctrl+F11 / Ctrl+F12 | Lower / raise the CPU speed limit |
 | Ctrl+F9 | Show speed, frame rate and CPU speed in the picture (they are always in the title bar) |
-| Ctrl+R | Frame pacing `on` / `fps`: evenly shown (48 on 144 Hz) or 60 frames per second (saved in the ini file) |
+| Ctrl+R | Frame pacing on/off: evenly shown (48 on 144 Hz) or always 60 frames per second (saved in the ini file) |
 | Ctrl+F6 | CRT shader on/off (saved in the ini file) |
 | Ctrl+D | Ground dots on/off (saved; they show in the high-resolution 3D view) |
 | Ctrl+F4 | High-resolution 3D view on/off (experimental, saved in the ini file) |
@@ -274,8 +284,9 @@ Limits of this first version:
 
 ## Settings (`swotl-enhanced.ini`)
 
-- `mips`: the highest emulated CPU speed. The default is 40. About 20 is a fast
-  486. More speed gives a smoother 3D view.
+- `mips`: the highest emulated CPU speed. The default is 60 (40 up to v0.2.25; an
+  existing ini file keeps its own value), enough for 60 frames per second at
+  `detail=5`. About 20 is a fast 486. More speed gives a smoother 3D view.
 - `frame_rate`: frames per second in the flight view, 60 by default. It does not
   change the speed of the game, only how evenly the picture moves. The game
   counts time in ticks of its own 237 Hz timer; with `frame_pacing=on`
@@ -284,13 +295,11 @@ Limits of this first version:
   ticks: 60 on a 60 or 120 Hz monitor (4 ticks), 48 on 144 Hz (5 ticks; 72
   would be 3, 3 and 4 ticks by turns, and the fields would tremble). When the
   game cannot draw that many (a busy sky at the CPU speed set), it gets a lower
-  rate until it can again; a higher `mips` helps (at `detail=5`, 60 frames per
-  second need about 60). `frame_rate=0`: as many as the CPU allows.
-- `frame_pacing`: `on` (default) as above. `fps` keeps 60 where it does not fit
+  rate until it can again; a higher `mips` helps. `frame_rate=0`: as many as the CPU allows.
+- `frame_pacing`: `on` (default) as above. `off` keeps 60 where it does not fit
   the monitor, such as 144 Hz: more frames, each still exactly 4 ticks of the
   game's timer, but on the screen for 2 and 3 refreshes by turns. No difference
-  on 60 and 120 Hz. Ctrl+R changes between the two. `off`: exactly
-  `frame_rate`, fitted to nothing.
+  on 60 and 120 Hz. Ctrl+R switches it.
 - `detail`: ground detail, 1 to 5.
 - `advanced`: advanced flight controls (rudder).
 - `ems`: `1` (default) or `0`. Expanded memory for the game. Without it the

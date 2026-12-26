@@ -151,6 +151,12 @@ const GameInfo GAME = {
     .key_note = key_note,
     .joy_autocal = 1,
     .scan = scan,
+    .default_mips = 60,   /* 60 frames per second at detail 5 (40: not a quarter of the time) */
+    .mips_help = "; Emulated CPU speed in million instructions per second (Ctrl+F11 / Ctrl+F12\n"
+                 "; adjust it and save it here). About 20 is a fast 486. Higher gives a\n"
+                 "; smoother 3D view, not a faster game. The speed is lowered automatically\n"
+                 "; when your PC cannot keep up. Default: 60, enough for 60 frames per second\n"
+                 "; at detail=5\n",
     .default_fps = 60,
     .fps_by_clock = 1,
     .fps_help = "; Frames per second in the flight view. SWOTL moves by the clock: the frame\n"
