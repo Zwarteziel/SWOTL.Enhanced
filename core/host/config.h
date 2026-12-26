@@ -38,6 +38,7 @@ typedef struct Config {
     int sky_bands;       /* GameInfo.post_render on (e.g. bands of colour in the sky) */
     int ground_dots;     /* ground dots (GameInfo.dots_help), 0 = off (default) */
     int ground_dots_randomize; /* 0 = a neat grid (default), 1 = scattered around it */
+    int ground_dots_spacing; /* feet between them (GameInfo.dots_spacing) */
     int ground_dots_sea; /* 1 = on water too (default), 0 = only on land */
     int hires;           /* experimental high-resolution 3D view: 0 off, 2..4 = factor */
     char pad[32][32];    /* gamepad button mapping strings, by SDL_GamepadButton */

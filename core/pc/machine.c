@@ -1065,7 +1065,7 @@ static int render_lines(Machine *m, uint32_t *rgba, int *w, int *h, int y0, int 
                     rgba[y * 320 + x] = m->palette_rgba[m->vram[(x & 3) * 65536 + off] & m->dac_mask];
                 }
         }
-        if (y0 == 0 && y1 >= *h && m->post_fx && GAME.post_render && machine_in_3d(m)) GAME.post_render(m, rgba, *w, *h);
+        if (y0 == 0 && y1 >= *h && (m->post_fx || GAME.post_always) && GAME.post_render && machine_in_3d(m)) GAME.post_render(m, rgba, *w, *h);
         return 1;
     }
     if (m->vmode == 0x04 || m->vmode == 0x05) {
@@ -1110,7 +1110,7 @@ static int render_lines(Machine *m, uint32_t *rgba, int *w, int *h, int y0, int 
             GAME.palette(m, pal, rgba, W, H);
             for (int i = 0; i < W * H; i++) rgba[i] = pal[rgba[i] & 15];
         }
-        if (y0 == 0 && y1 >= *h && m->post_fx && GAME.post_render && machine_in_3d(m)) GAME.post_render(m, rgba, *w, *h);
+        if (y0 == 0 && y1 >= *h && (m->post_fx || GAME.post_always) && GAME.post_render && machine_in_3d(m)) GAME.post_render(m, rgba, *w, *h);
         return 1;
     }
     if (y0 > 0) return 1;   /* the monitor's bands: the text modes are drawn whole by the first call */

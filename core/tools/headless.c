@@ -100,6 +100,7 @@ static void hshot(Machine *m, const char *arg) {
     free(buf);
 }
 
+static double point_x, point_y;
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage\n"); return 1; }
     /* args: as given, otherwise what the game builds from its default settings */
@@ -170,6 +171,7 @@ int main(int argc, char **argv) {
             else if (!strcmp(e->cmd, "hhold")) m->hires_hold = atoi(e->arg);
             else if (!strcmp(e->cmd, "dots")) m->ground_dots = atoi(e->arg);
             else if (!strcmp(e->cmd, "dotsrandom")) m->dots_random = atoi(e->arg);
+            else if (!strcmp(e->cmd, "dotsspacing")) m->dots_spacing = atoi(e->arg);
             else if (!strcmp(e->cmd, "dotsnosea")) m->dots_no_sea = atoi(e->arg);
             else if (!strcmp(e->cmd, "fps")) {
                 /* sample the framebuffer every 2 ms for N ms and count changes */
@@ -217,7 +219,7 @@ int main(int argc, char **argv) {
                     machine_run(m, 60000); t += 120;
                 }
             } else if (!strcmp(e->cmd, "mouse")) {
-                double x, y; sscanf(e->arg, "%lf %lf", &x, &y); machine_mouse_abs(m, x, y);
+                double x, y; sscanf(e->arg, "%lf %lf", &x, &y); if (GAME.mouse_menu && GAME.mouse_menu(m)) { point_x = x; point_y = y; GAME.mouse_at(m, x, y, 0); } else machine_mouse_abs(m, x, y);
             } else if (!strcmp(e->cmd, "gkey") && GAME.key) {
                 int sc = 0, mods = 0; sscanf(e->arg, "%d %x", &sc, &mods);
                 GAME.key(m, sc, 1, 0, mods); machine_run(m, 80000); t += 80; GAME.key(m, sc, 0, 0, mods);
@@ -229,7 +231,7 @@ int main(int argc, char **argv) {
             } else if (!strcmp(e->cmd, "click")) {
                 int b = atoi(e->arg); machine_mouse_buttons(m, b); machine_run(m, 100000); t += 100; machine_mouse_buttons(m, 0);
             } else if (!strcmp(e->cmd, "mbtn")) {
-                machine_mouse_buttons(m, atoi(e->arg));
+                if (GAME.mouse_menu && GAME.mouse_menu(m)) GAME.mouse_at(m, point_x, point_y, atoi(e->arg)); else machine_mouse_buttons(m, atoi(e->arg));
             } else if (!strcmp(e->cmd, "rel")) {
                 int dx, dy; sscanf(e->arg, "%d %d", &dx, &dy); machine_mouse_move(m, dx, dy);
             } else if (!strcmp(e->cmd, "dump")) {

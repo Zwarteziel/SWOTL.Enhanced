@@ -79,6 +79,7 @@ static void config_defaults(Config *cfg) {
     cfg->frame_pacing = 1;
     cfg->sky_bands = 1;
     cfg->ground_dots_sea = 1;
+    cfg->ground_dots_spacing = GAME.dots_spacing;
     cfg->pointer_speed = 1.0f;
     if (GAME.defaults) GAME.defaults(cfg);
 }
@@ -263,6 +264,7 @@ static void config_write(const char *path, const Config *c) {
     if (GAME.dots_help) {
         fprintf(f, "%sground_dots=%d\n", GAME.dots_help, c->ground_dots);
         fprintf(f, "; Ground dots in a neat grid (0, default) or scattered at random around it (1)\nground_dots_randomize=%d\n", c->ground_dots_randomize);
+        if (GAME.dots_spacing) fprintf(f, "; The distance between the ground dots in feet, 80 to 2000 (default %d): higher =\n; fewer dots, further apart\nground_dots_spacing=%d\n", GAME.dots_spacing, c->ground_dots_spacing);
         fprintf(f, "; Ground dots on the sea and other water too (1, default), or only on land (0)\nground_dots_sea=%d\n", c->ground_dots_sea);
     }
     fprintf(f, "\n");
@@ -419,6 +421,7 @@ static void config_load(Config *cfg, const char *path) {
             else if (!strcmp(k, "sky_bands")) cfg->sky_bands = atoi(v);
             else if (!strcmp(k, "ground_dots")) cfg->ground_dots = atoi(v);
             else if (!strcmp(k, "ground_dots_randomize")) cfg->ground_dots_randomize = atoi(v);
+            else if (!strcmp(k, "ground_dots_spacing") && GAME.dots_spacing) { int n = atoi(v); cfg->ground_dots_spacing = n <= 0 ? GAME.dots_spacing : n < 80 ? 80 : n > 2000 ? 2000 : n; }
             else if (!strcmp(k, "ground_dots_sea")) cfg->ground_dots_sea = atoi(v);
             else if (!strcmp(k, "shader")) cfg->shader = shader_from_str(v);
             else if (!strcmp(k, "monitor")) cfg->monitor = !SDL_strcasecmp(v, "ega") ? 1 : (!SDL_strcasecmp(v, "vga") ? 0 : -1);
@@ -595,6 +598,7 @@ typedef struct {
     Uint64 status_until;
     int captured;
     float mouse_fx, mouse_fy;
+    int pointing, recapture, point_btn; Uint64 pointer_ms; /* GameInfo.mouse_menu; when the pointer last moved */
     double fps;            /* 3D frames per second, -1 = not in 3D */
     char ini_path[1200];
     int game_joy;          /* game was started with joystick enabled */
@@ -840,7 +844,32 @@ void host_ini_set_file(const char *name, const char *section, const char *key, c
     ini_set(p, section, key, value);
 }
 
+/* GameInfo.mouse_menu: the pointer is free in the menus and as before outside
+ * them; it goes away when it lies still */
+static void point_at(App *a, float mx, float my) {
+    if (a->dst.w <= 0 || a->dst.h <= 0) return;
+    float d = SDL_GetWindowPixelDensity(a->win);
+    double fx = (mx * d - a->dst.x) / a->dst.w, fy = (my * d - a->dst.y) / a->dst.h;
+    int in = fx >= 0 && fx < 1 && fy >= 0 && fy < 1;
+    if (!in) { fx = fx < 0 ? 0 : fx > 0.9999 ? 0.9999 : fx; fy = fy < 0 ? 0 : fy > 0.9999 ? 0.9999 : fy; }
+    GAME.mouse_at(a->m, fx, fy, in ? a->point_btn : 0);
+}
+static void pointer_look(App *a) {
+    if (!GAME.mouse_menu) return;
+    int on = GAME.mouse_menu(a->m);
+    if (on != a->pointing) {
+        a->pointing = on;
+        a->point_btn = 0;
+        if (on) { a->recapture = a->captured; mouse_bits(a, 0, 7, 0); }
+        a->captured = !on && (a->recapture || a->cfg.fullscreen) && (SDL_GetWindowFlags(a->win) & SDL_WINDOW_INPUT_FOCUS);
+        SDL_SetWindowRelativeMouseMode(a->win, a->captured);
+    }
+    if (a->captured) return;
+    if (SDL_GetTicks() > a->pointer_ms + 3000) SDL_HideCursor(); else SDL_ShowCursor();
+}
+
 static void set_capture(App *a, int on) {
+    if (a->pointing) return;
     if (GAME.mouse_absolute) return;   /* the pointer in the window is the game's */
     if (on == a->captured) return;
     a->captured = on;
@@ -1857,6 +1886,7 @@ int main(int argc, char **argv) {
     a->m->ground_dots = a->cfg.ground_dots;
     a->m->dots_random = a->cfg.ground_dots_randomize;
     a->m->dots_no_sea = !a->cfg.ground_dots_sea;
+    a->m->dots_spacing = a->cfg.ground_dots_spacing;
     a->m->typ_rate_hz = a->cfg.key_rate;
     a->m->typ_delay_us = a->cfg.key_delay * 1000.0;
     a->frame = calloc(640 * 480, 4);
@@ -1895,7 +1925,7 @@ int main(int argc, char **argv) {
 
     if (GAME.start) GAME.start(a->m, &a->cfg);
     if (a->cfg.fullscreen) set_capture(a, 1);
-    else if (!GAME.mouse_absolute) set_status(a, "Click in the window to use the mouse (Ctrl+F10 releases it)");
+    else if (!GAME.mouse_absolute && !GAME.mouse_menu) set_status(a, "Click in the window to use the mouse (Ctrl+F10 releases it)");
     if (!a->gl && !a->cfg.renderer_sdl && a->cfg.shader != SHADER_NONE)
         set_status(a, "OpenGL 3.3 not available: CRT shader off (see the -gl.log file)");
     Uint64 last = SDL_GetPerformanceCounter();
@@ -2023,7 +2053,7 @@ int main(int argc, char **argv) {
                         ini_set(a->ini_path, "display", "hires", a->cfg.hires ? "4" : "0");
                         a->shader_name = NULL;
                         a->hires_told = 0;
-                        set_status(a, a->cfg.hires ? "High-resolution 3D on (experimental, saved)" : "High-resolution 3D off (saved)");
+                        set_status(a, a->cfg.hires ? "High-resolution 3D on (saved)" : "High-resolution 3D off (saved)");
                         send_key(a, 0x1D, 0);
                     }
                     break;
@@ -2035,7 +2065,7 @@ int main(int argc, char **argv) {
                         a->m->ground_dots = a->cfg.ground_dots;
                         ini_set(a->ini_path, "display", "ground_dots", a->cfg.ground_dots ? "1" : "0");
                         set_status(a, !a->cfg.ground_dots ? "Ground dots off (saved)" :
-                                      a->cfg.hires ? "Ground dots on (saved)" :
+                                      a->cfg.hires || !GAME.view ? "Ground dots on (saved)" :
                                       "Ground dots on (saved; they show in the high-resolution 3D view, Ctrl+F4)");
                         send_key(a, 0x1D, 0);
                     }
@@ -2075,6 +2105,8 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_EVENT_MOUSE_MOTION: {
+                a->pointer_ms = SDL_GetTicks();
+                if (a->pointing) { point_at(a, e.motion.x, e.motion.y); break; }
                 if (GAME.mouse_absolute) {
                     /* where the pointer is over the picture is where the game's is */
                     if (a->dst.w <= 0 || a->dst.h <= 0) break;
@@ -2103,6 +2135,13 @@ int main(int argc, char **argv) {
                 mouse_bits(a, 0, 7, 0);
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+                a->pointer_ms = SDL_GetTicks();
+                if (a->pointing) {
+                    int b = e.button.button == SDL_BUTTON_LEFT ? 1 : e.button.button == SDL_BUTTON_RIGHT ? 2 : e.button.button == SDL_BUTTON_MIDDLE ? 4 : 0;
+                    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) a->point_btn |= b; else a->point_btn &= ~b;
+                    point_at(a, e.button.x, e.button.y);
+                    break;
+                }
                 if (!a->captured && !GAME.mouse_absolute) {
                     if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) set_capture(a, 1);
                     break;
@@ -2126,6 +2165,7 @@ int main(int argc, char **argv) {
             }
         }
 
+        pointer_look(a);
         if (GAME.mouse_absolute) {
             /* the game draws its own pointer: hide the system one over the picture */
             float mx, my; SDL_GetMouseState(&mx, &my);
