@@ -21,6 +21,8 @@ _Graphics_
 
 - **High res mode** An experimental high-res mode renders the ground, roads and buildings at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
 
+- **Detailed aircraft** The game gets the 560K of expanded memory (EMS) its manual recommends. It then loads its large pictures of the aircraft, with twice the detail close by, and keeps the cockpit views in memory. `ems=0` gives the game of a PC without it.
+
 - **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file).
 
 - **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
@@ -269,6 +271,9 @@ Limits of this first version:
   the CPU allows.
 - `detail`: ground detail, 1 to 5.
 - `advanced`: advanced flight controls (rudder).
+- `ems`: `1` (default) or `0`. Expanded memory for the game. Without it the
+  game only has room for its small pictures of the aircraft and enlarges them
+  up to twice, and reads the cockpit views from disk.
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
   when a gamepad or joystick is connected or `keyboard_flight=stick`. With `off`, the arrow
   keys always work as classic keys.

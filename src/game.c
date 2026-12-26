@@ -14,19 +14,30 @@
 
 static void defaults(Config *c) { c->detail = 5; c->advanced = 0; }
 
+/* SWOTL has two sets of pictures of each aircraft (AC/P51B.PAC and the half
+ * size P51BS.PAC). The large ones only fit in expanded memory; without it the
+ * game quietly draws near aircraft from the small ones, enlarged up to twice. */
+static int ems = 1;
+static void dos_setup(Machine *m) { if (ems) machine_enable_ems(m); }
+
 static void ini_write(FILE *f, const Config *c) {
     fprintf(f,
         "; Ground detail 1-5\n"
         "detail=%d\n"
         "; Advanced flight controls: 0 or 1. The rudder (F5-F9, gamepad LB/RB or\n"
         "; lt/rt=RUDDER) only works with 1.\n"
-        "advanced=%d\n",
-        c->detail, c->advanced);
+        "advanced=%d\n"
+        "; Expanded memory (EMS) for the game: 1 (default) or 0. With it the game loads\n"
+        "; its large pictures of the aircraft, with twice the detail close by. Without\n"
+        "; it, it only has room for the small ones, as on a PC with 640 KB\n"
+        "ems=%d\n",
+        c->detail, c->advanced, ems);
 }
 
 static int ini_read(Config *c, const char *k, const char *v) {
     if (!strcmp(k, "detail")) { c->detail = atoi(v); return 1; }
     if (!strcmp(k, "advanced")) { c->advanced = atoi(v); return 1; }
+    if (!strcmp(k, "ems")) { ems = atoi(v) != 0; return 1; }
     return 0;
 }
 
@@ -130,6 +141,7 @@ const GameInfo GAME = {
     .ini_write = ini_write,
     .ini_read = ini_read,
     .build_args = build_args,
+    .dos_setup = dos_setup,
     .key_note = key_note,
     .joy_autocal = 1,
     .scan = scan,
