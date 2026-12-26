@@ -875,6 +875,58 @@ static int find_next(Machine *m) {
     return rc;
 }
 
+/* INT 21h/11h and 12h: find a file with an FCB (DOS 1), also an extended one.
+ * The result is an unopened FCB in the DTA: the drive, the name and the rest
+ * of the directory entry. Knights of the Sky checks this way that the right
+ * diskette is in the drive (every program of it, before a file is opened).
+ * The find-first/next state of 4Eh/4Fh stays as it is; the place in a search
+ * that 12h goes on with is kept in the FCB's reserved bytes, as DOS does. */
+static int fcb_find(Machine *m, int next) {
+    uint16_t s = m->cpu.s[DS], o = CPU_W(&m->cpu, DX), ds = m->dta_seg, dd = m->dta_off;
+    int ext = rd8(m, s, o) == 0xFF;
+    uint8_t attr = ext ? rd8(m, s, (uint16_t)(o + 6)) : 0;
+    if (ext) o = (uint16_t)(o + 7);
+    int drive = rd8(m, s, o); drive = drive ? drive - 1 : m->cur_drive;
+    if (!drive_ok(m, drive) || attr == 0x08) return 18;   /* (no volume labels) */
+    char pat[16]; int n = 0;
+    for (int i = 1; i <= 11; i++) {
+        uint8_t ch = rd8(m, s, (uint16_t)(o + i));
+        if (i == 9) pat[n++] = '.';
+        if (ch != ' ') pat[n++] = (char)toupper(ch);
+    }
+    if (pat[n - 1] == '.') n--;
+    pat[n] = 0;
+    char sp[sizeof m->find_pattern], sd[sizeof m->find_dir]; uint8_t dta[43];
+    int sdr = m->find_drive, si = m->find_index; uint8_t sa = m->find_attr;
+    memcpy(sp, m->find_pattern, sizeof sp); memcpy(sd, m->find_dir, sizeof sd);
+    for (int i = 0; i < 43; i++) dta[i] = rd8(m, ds, (uint16_t)(dd + i));
+    m->find_drive = drive;   /* the current directory of that drive */
+    snprintf(m->find_dir, sizeof m->find_dir, "%s", m->cwd[drive]);
+    snprintf(m->find_pattern, sizeof m->find_pattern, "%s", pat);
+    m->find_attr = attr;
+    m->find_index = next ? rd16(m, s, (uint16_t)(o + 0x18)) : 0;
+    int rc = find_next(m);
+    char name[14] = ""; uint8_t e[32] = {0};
+    if (!rc) {
+        for (int i = 0; i < 13; i++) name[i] = (char)rd8(m, ds, (uint16_t)(dd + 0x1E + i));
+        memset(e, ' ', 11);
+        for (int i = 0, k = 0; name[i]; i++) { if (name[i] == '.') k = 8; else if (k < 11) e[k++] = (uint8_t)name[i]; }
+        e[11] = rd8(m, ds, (uint16_t)(dd + 0x15));
+        for (int i = 0; i < 4; i++) e[0x16 + i] = rd8(m, ds, (uint16_t)(dd + 0x16 + i));   /* time, date */
+        for (int i = 0; i < 4; i++) e[0x1C + i] = rd8(m, ds, (uint16_t)(dd + 0x1A + i));   /* size */
+        wr16(m, s, (uint16_t)(o + 0x18), (uint16_t)m->find_index);
+    }
+    for (int i = 0; i < 43; i++) wr8(m, ds, (uint16_t)(dd + i), dta[i]);
+    memcpy(m->find_pattern, sp, sizeof sp); memcpy(m->find_dir, sd, sizeof sd);
+    m->find_drive = sdr; m->find_index = si; m->find_attr = sa;
+    machine_logf(m, 2, "FCB find %c:%s -> %s\n", 'A' + drive, pat, rc ? "no" : name);
+    if (rc) return rc;
+    if (ext) { wr8(m, ds, dd, 0xFF); for (int i = 1; i < 6; i++) wr8(m, ds, (uint16_t)(dd + i), 0); wr8(m, ds, (uint16_t)(dd + 6), attr); dd = (uint16_t)(dd + 7); }
+    wr8(m, ds, dd, (uint8_t)(drive + 1));
+    for (int i = 0; i < 32; i++) wr8(m, ds, (uint16_t)(dd + 1 + i), e[i]);
+    return 0;
+}
+
 /* DOS character input: extended keys (arrows, F-keys) are returned as a 0
  * followed by the scan code on the next call. Returns -1 if no key. */
 static int dos_getch(Machine *m) {
@@ -1180,6 +1232,7 @@ static void int21(Machine *m) {
         break;
     }
     case 0x0D: break;
+    case 0x11: case 0x12: setAL(c, fcb_find(m, ah == 0x12) ? 0xFF : 0); break;
     case 0x0E: if (drive_ok(m, DLr)) m->cur_drive = DLr; setAL(c, 26); break;
     case 0x19: setAL(c, (uint8_t)m->cur_drive); break;
     case 0x1B: case 0x1C: /* allocation info: 4 sectors/cluster, 512 bytes, plenty of clusters */

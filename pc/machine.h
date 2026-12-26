@@ -67,6 +67,7 @@ typedef struct Machine {
     int post_fx;             /* GAME.post_render on */
     int ground_dots;         /* ground dots on (GAME.dots_help, pc/dots.h) */
     int dots_random;         /* ... scattered around the grid, else in a neat grid (ini ground_dots_randomize=1) */
+    int dots_spacing;        /* ... this many feet apart (ini ground_dots_spacing, only if GAME.dots_spacing; 0 = the profile's own) */
     int dots_no_sea;         /* ... not on water (ini ground_dots_sea=0; the profile knows what is water) */
     uint16_t present_ds;     /* DS at the last call of the frame-present routine (the game's data) */
     double slice_t0;         /* time at start of the current CPU slice */
