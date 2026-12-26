@@ -10,7 +10,7 @@ typedef struct Config {
     double mips;
     double frame_rate;   /* frames per second in the 3D view, 0 = as fast as the CPU allows */
     int frame_pacing;    /* 1 = frame_rate fitted to the monitor (a rate that divides its refresh rate);
-                          * 2 = (fps_by_clock) frame_rate kept, only fitted to the game's timer */
+                          * 0 = kept (fps_by_clock: only fitted to the game's timer) */
     int fullscreen;
     int width, height;
     int scale_mode;      /* 0 nearest, 1 linear, 2 sharp (integer prescale + linear) */
