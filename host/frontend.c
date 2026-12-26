@@ -2191,7 +2191,15 @@ int main(int argc, char **argv) {
         double edt = dt;
         if (a->pace_n) {
             double step = 1.0 / a->refresh;
-            if (dt > 3 * step) { a->pace_wall = a->pace_emu = 0; }   /* a stall: follow the clock */
+            if (dt > 3 * step) {
+                /* a stall: back to the clock at once, with what the emulation
+                 * was ahead or behind. (Forgetting that let the lead of many
+                 * small stalls add up: the game ran at up to 108% and the
+                 * sound that was too much was thrown away, which crackled.) */
+                edt = a->pace_wall + dt - a->pace_emu;
+                if (edt < 0) edt = 0;
+                a->pace_wall = a->pace_emu = 0;
+            }
             else {
                 a->pace_wall += dt;
                 /* whole monitor frames since the last loop: one with vsync, more
@@ -2228,17 +2236,25 @@ int main(int argc, char **argv) {
         }
 
         if (a->audio) {
-            /* Keep roughly 60-200 ms of audio queued. The emulation produces
-             * sound at exactly real-time rate, so a small cushion absorbs
-             * frame-time jitter; it is refilled with silence only after a
-             * real underrun (e.g. after the window was dragged). */
+            /* Keep about 110 ms of audio queued, which absorbs frame-time
+             * jitter. The emulation follows the computer's clock and the
+             * sound card its own, and stalls shift the queue: the sound plays
+             * up to 0.5% faster or slower (not audible) to bring it back.
+             * Silence comes in only after a real underrun (e.g. after the
+             * window was dragged), sound is left out only above 200 ms. */
             const int bytes_per_ms = 44100 * 4 / 1000;
             int queued = SDL_GetAudioStreamQueued(a->audio);
             if (queued < 5 * bytes_per_ms) {
-                static int16_t silence[44100 / 1000 * 60 * 2];
+                static int16_t silence[44100 / 1000 * 100 * 2];
                 SDL_PutAudioStreamData(a->audio, silence, sizeof silence);
                 queued += (int)sizeof silence;
             }
+            static double q_avg = 110;
+            static float ratio = 1.0f;
+            q_avg = q_avg * 0.99 + 0.01 * queued / bytes_per_ms;
+            double adj = (q_avg - 110) * 0.0001;
+            float want = (float)(1.0 + (adj > 0.005 ? 0.005 : adj < -0.005 ? -0.005 : adj));
+            if (fabsf(want - ratio) >= 0.0005f) { ratio = want; SDL_SetAudioStreamFrequencyRatio(a->audio, ratio); }
             int n;
             while ((n = machine_audio_pull(a->m, abuf, 8192)) > 0) {
                 if (queued < 200 * bytes_per_ms) {
