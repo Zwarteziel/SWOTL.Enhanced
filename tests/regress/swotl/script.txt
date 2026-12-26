@@ -1,4 +1,6 @@
 # Secret Weapons of the Luftwaffe: logo, title over the 3D attract mode, credits, about 45 s of 3D
+# the CPU speed of expected.txt, whatever the game's default is
+0 mips 20
 3000 shot a03
 8000 shot a08
 14000 shot a14
