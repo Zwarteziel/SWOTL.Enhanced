@@ -42,3 +42,6 @@ plays the music card in BLOODNET.CFG with the MIDI going nowhere, so the test
 needs no ROM files). A test folder can hold
 `env.txt` with extra environment, e.g. `LWAC_SET=intro_cycles=4770` (game
 settings for the test runner).
+
+The `swotl` test runs with `ems=0` (its `env.txt`): the results were recorded
+before SWOTL Enhanced 0.2.26 gave the game expanded memory.
