@@ -19,9 +19,9 @@ later 1994 release included in Lucasarts Air Combat Classics, that included the 
 _Graphics_
 - **Display** Window or full screen, with the original 4:3 aspect ratio. Three scaling styles: *sharp*, *nearest* and *linear*.
 
-- **High res mode** An experimental high-res mode renders the ground, roads and buildings at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
+- **High res mode** An experimental high-res mode renders the ground, roads, buildings and aircraft at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
 
-- **Detailed aircraft** The game gets the 560K of expanded memory (EMS) its manual recommends. It then loads its large pictures of the aircraft, with twice the detail close by, and keeps the cockpit views in memory. `ems=0` gives the game of a PC without it.
+- **Detailed aircraft** The game gets the 560K of expanded memory (EMS) its manual recommends. It then loads its large pictures of the aircraft, with twice the detail close by, and keeps the cockpit views in memory. `ems=0` gives the game of a PC without it. In high res mode the aircraft, smoke and explosions are also drawn at the high resolution, with smooth edges and smooth movement; `hires_aircraft=0` keeps them as the game draws them.
 
 - **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file; `ground_dots_spacing` sets the distance between them (120 feet by default, 80 to 2000).
 
@@ -206,9 +206,9 @@ renderer without the effect, and writes the reason to
 ## High-resolution 3D view (experimental)
 
 With `hires=4` (or Ctrl+F4) the 3D view from the cockpit is drawn at 1280x800
-instead of 320x200. The ground, rivers, villages, roads and buildings get
-smooth edges; the cockpit, aircraft, smoke and explosions stay as the game
-draws them, scaled up. `hires=2` and `hires=3` give 640x400 and 960x600.
+instead of 320x200. The ground, rivers, villages, roads, buildings, aircraft, smoke and
+explosions are drawn at that resolution; the cockpit stays as the game draws
+it, scaled up. `hires=2` and `hires=3` give 640x400 and 960x600.
 
 How it works: the game still draws its own picture at 320x200. SWOTL Enhanced
 watches the routines that draw the ground polygons, roads and buildings, and
@@ -216,6 +216,14 @@ draws the same shapes again at the higher resolution. Each corner point is
 computed a second time, with more precision, by running the game's own
 projection routine again on the side with a 64 times larger focal length.
 Anything it does not recognise is taken from the game's own picture.
+
+The aircraft are not shapes but pictures: 51 views of each, which the game
+picks by angle and scales by distance. SWOTL Enhanced draws the same view
+again from the large set of pictures, also far away, where the game uses its
+small set. The place and the size are worked out precisely, so that an
+aircraft no longer moves and grows in steps of whole pixels, and the edges are
+smoothed by enlarging the picture four times with the EPX method, which keeps
+the colours of the camouflage.
 
 **Source view (Ctrl+F3, needs `diagnostic_keys=1`).** For finding the cause of flicker. Every pixel of the
 high-resolution view gets half the colour of where it comes from:
@@ -229,14 +237,15 @@ high-resolution view gets half the colour of where it comes from:
 | blue | redrawn ground shape (field, river, village area) |
 | red | redrawn object (house, building, small far shape) |
 | orange | redrawn line (road) |
-| white | kept from the game's picture (aircraft, smoke, anything not recognised) |
+| green | redrawn picture (aircraft, smoke, explosion, parachute) |
+| white | kept from the game's picture (tracers, anything not recognised) |
 
 **Steady strip below the horizon (Ctrl+F2, needs `diagnostic_keys=1`).** Just below its horizon the game
 itself changes its mind from frame to frame: a far field has a thin point one
 frame and not the next, a short road is drawn in one frame and not in the next.
 In a strip of 8 game pixels below the horizon, a pixel of the high-resolution
-view only changes when the change is still there in the next frame. Pixels
-taken from the game's own picture (aircraft, explosions, smoke) are not held
+view only changes when the change is still there in the next frame. Aircraft,
+explosions, smoke and pixels taken from the game's own picture are not held
 back. That takes away most of this flicker; the price is that the strip runs
 one frame behind when something new appears in it. On by default, not saved.
 
@@ -274,6 +283,10 @@ Limits of this first version:
 - `ems`: `1` (default) or `0`. Expanded memory for the game. Without it the
   game only has room for its small pictures of the aircraft and enlarges them
   up to twice, and reads the cockpit views from disk.
+- `hires_aircraft`: aircraft, smoke, explosions and parachutes in the
+  high-resolution view. `2` (default): drawn at the high resolution, with
+  smooth edges. `1`: the same with the original square pixels. `0`: as the
+  game draws them.
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
   when a gamepad or joystick is connected or `keyboard_flight=stick`. With `off`, the arrow
   keys always work as classic keys.

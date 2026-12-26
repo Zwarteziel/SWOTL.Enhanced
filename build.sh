@@ -10,9 +10,9 @@ mkdir -p build/win
 $RC -I src src/swotl.rc -O coff -o build/win/res.o
 $CC -O2 -std=c11 -Wall -Wno-unused-function -Wno-misleading-indentation -Wno-format-truncation \
   -I$SDL/include $CORE_INC -Isrc -o build/win/SWOTL-Enhanced.exe \
-  $CORE_SRC src/game.c src/hires.c build/win/res.o \
+  $CORE_SRC src/game.c src/hires.c src/sprites.c build/win/res.o \
   $SDL/lib/libSDL3.a -lm -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 \
   -lversion -luuid -ladvapi32 -lsetupapi -lshell32 -ldinput8 -mwindows -static
 echo "built build/win/SWOTL-Enhanced.exe"
 # test runner without a window (Linux): build/headless <gamedir> <ms> <script>
-cc -O2 -w $CORE_INC -Isrc -o build/headless $CORE_HEADLESS_SRC src/game.c src/hires.c -lm && echo "built build/headless"
+cc -O2 -w $CORE_INC -Isrc -o build/headless $CORE_HEADLESS_SRC src/game.c src/hires.c src/sprites.c -lm && echo "built build/headless"

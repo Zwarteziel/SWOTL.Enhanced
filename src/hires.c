@@ -30,6 +30,7 @@
 #include "hires.h"
 #include "machine.h"
 #include "dots.h"
+#include "sprites.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +48,8 @@
 #define POLY_OX 0.1f
 #define POLY_OY 1.1f
 
-enum { IT_GROUND, IT_LINE, IT_POLY };
+enum { IT_GROUND, IT_LINE, IT_POLY, IT_SPRITE };
+#define MAX_SPRITES 512
 
 typedef struct { float x1, y1, x2, y2; int32_t ix1, iy1, ix2, iy2; uint16_t ord; uint8_t col, exact1, exact2; } HEdge;
 /* For a ground pass: m maps a screen point (x, row; game pixels, row
@@ -61,6 +63,7 @@ typedef struct {
     HEdge edges[MAX_EDGES]; int ne;
     HVert verts[MAX_VERTS]; int nv;
     HItem items[MAX_ITEMS]; int ni;
+    Sprite spr[MAX_SPRITES]; int ns; /* pictures of aircraft and smoke (IT_SPRITE: first) */
     uint8_t buf[320 * VIEW_MAX];
     int vh;              /* rows of the 3D view */
     /* width of the 3D view ([2583]: 320 for the forward and side views, less
@@ -126,6 +129,10 @@ struct Hires {
     uint8_t *bmask;      /* per hires pixel: ground shape with houses on it (no dots) */
     int dots_ok;         /* the camera routine is where it is expected */
     uint16_t *wo;        /* owner per byte of OWN_LO..+OWN_LEN (cpu.h wo_*) */
+    SpriteCache *sprites; int spr_ok; /* the routines around 03CD are where they are expected */
+    uint16_t spr_angle, spr_factor;  /* as last given to 02F1 and 9230 */
+    /* objects the outside camera follows (see sprite_steady), by number */
+    struct { int16_t gx, gy; int n; uint32_t gen; float x, y; } follow[256];
     int wo_ok;           /* the object and sky routines are where they are expected */
     uint16_t wo_stack[8]; int wo_sp;
     /* where each pixel of hidx comes from (SRC_*), for the source view */
@@ -218,7 +225,7 @@ static const struct { uint16_t off; uint8_t len; uint8_t b[12]; } sigs[] = {
     {0x8D38, 4, {0x8E, 0x06, 0x79, 0x25}},
     {0x7AF2, 11, {0xA3, 0x3A, 0x23, 0x40, 0xA3, 0x38, 0x23, 0x33, 0xD2, 0x03, 0x06}},
 };
-static const uint16_t bps[] = {0x03CD, 0x03FD, 0xA0C4, 0xA234, 0xA28F, 0x7EB6, 0x663F, 0x8A8B, 0x8C6B, 0x7FB2, 0x7621, 0x7B42, 0x7BBF, 0x8CEC, 0x8D26, 0x769A, 0x9122, 0x7EB5, 0x7B09};
+static const uint16_t bps[] = {0x02F1, 0x9230, 0x03CD, 0x03FD, 0xA0C4, 0xA234, 0xA28F, 0x7EB6, 0x663F, 0x8A8B, 0x8C6B, 0x7FB2, 0x7621, 0x7B42, 0x7BBF, 0x8CEC, 0x8D26, 0x769A, 0x9122, 0x7EB5, 0x7B09};
 
 Hires *hires_create(void) {
     Hires *h = calloc(1, sizeof *h);
@@ -240,6 +247,7 @@ void hires_destroy(Hires *h) {
     free(h->hsrc);
     free(h->dmask); free(h->bmask);
     free(h->wo);
+    sprites_destroy(h->sprites);
     free(h->hold_col); free(h->hold_cand);
     free(h->sbuf);
     free(h);
@@ -302,6 +310,21 @@ int hires_scan(Hires *h, Machine *m, int in_3d) {
             h->wo_ok = 1;
             for (size_t i = 0; i < sizeof os / sizeof os[0]; i++)
                 if (memcmp(m->mem + base + os[i].off, os[i].b, os[i].len)) h->wo_ok = 0;
+        }
+        {   /* what is read around the object routine (see sprite) */
+            static const struct { uint16_t off; uint8_t len; uint8_t b[12]; } ps[] = {
+                {0x02F1, 8, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x08}},
+                {0x9230, 9, {0x55, 0x8B, 0xEC, 0x8B, 0x46, 0x06, 0x8B, 0x4E, 0x08}},
+                {0x46F0, 9, {0x55, 0x8B, 0xEC, 0x8B, 0x46, 0x06, 0xA3, 0xA6, 0x11}},
+                {0x4736, 8, {0xD1, 0xE1, 0xD1, 0xE1, 0x89, 0x0E, 0xEA, 0x22}},
+                {0x03DE, 6, {0x8B, 0x46, 0x0A, 0xA3, 0x9E, 0x0F}},
+                {0x038A, 4, {0x89, 0x84, 0xD9, 0x0D}},
+            };
+            h->spr_ok = h->wo_ok;
+            for (size_t i = 0; i < sizeof ps / sizeof ps[0]; i++)
+                if (memcmp(m->mem + base + ps[i].off, ps[i].b, ps[i].len)) h->spr_ok = 0;
+            if (h->spr_ok && !h->sprites) h->sprites = sprites_create();
+            if (!h->sprites) h->spr_ok = 0;
         }
         attach(h, m);
         return 1;
@@ -738,6 +761,140 @@ static void fit_ground(Hires *h, HItem *it, int rows) {
     h->lastm_ok = 1; h->lastm_orient = it->orient;
 }
 
+/* a byte the game can read, also through the EMS page frame */
+static uint8_t gb(const Machine *m, uint32_t a) {
+    if (a >= 0xE0000 && a < 0xF0000) { const uint8_t *w = m->cpu.ems_win[(a >> 14) & 3]; if (w) return w[a & 0x3FFF]; }
+    return m->mem[a & 0xFFFFF];
+}
+
+/* 03CD draws a picture (args: x, y from the bottom, scale / 256, pointer).
+ * The rotation was given to 02F1; [86D] = -1: mirrored; [8A9], [8AB] a shift
+ * in the picture (smoke, fire); [0DD9] its 16 colours. The game rounds the
+ * place to whole pixels and works the scale out in steps of 1/64 (46F0, from
+ * the distance [228C]); both are worked out again more precisely, so that an
+ * aircraft moves and grows evenly.
+ * An aircraft has a large and a small set of pictures (twice as small); the
+ * game takes the small one from half size down. At the high resolution the
+ * large one still has more to show there, so it is used if it is loaded. */
+
+/* The outside camera keeps the aircraft it follows on the same pixel, but
+ * aims in small jerks: the precise place goes up to a third of a pixel back
+ * and forth from frame to frame, which the game's rounding hides. An object
+ * that has stayed on the pixel in the middle of the view for a while is kept
+ * at its mean place. */
+static HVert sprite_steady(Hires *h, int obj, int gx, int gy, int mid, HVert p) {
+    if (abs(gx - mid) > 1) { h->follow[obj].n = 0; return p; }
+    int same = h->follow[obj].n && h->follow[obj].gx == gx && h->follow[obj].gy == gy && h->gen - h->follow[obj].gen <= 1;
+    if (!same) { h->follow[obj].n = 0; h->follow[obj].x = p.x; h->follow[obj].y = p.y; }
+    h->follow[obj].gx = (int16_t)gx; h->follow[obj].gy = (int16_t)gy;
+    if (h->follow[obj].gen == h->gen && same) ; /* another part of the same aircraft (fire, smoke) */
+    else {
+        if (h->follow[obj].n < 1000) h->follow[obj].n++;
+        h->follow[obj].x += (p.x - h->follow[obj].x) / 24.f;
+        h->follow[obj].y += (p.y - h->follow[obj].y) / 24.f;
+        h->follow[obj].gen = h->gen;
+    }
+    float w = (h->follow[obj].n - 8) / 16.f;
+    w = w < 0.f ? 0.f : w > 1.f ? 1.f : w;
+    return (HVert){p.x + (h->follow[obj].x - p.x) * w, p.y + (h->follow[obj].y - p.y) * w};
+}
+static void sprite(Hires *h, Machine *m, CPU *c, HFrame *f, uint32_t ds, uint32_t ss, uint16_t sp) {
+    const uint8_t *mem = m->mem;
+    if (!h->spr_ok || !hires_aircraft || !c->wo_len || f->ns >= MAX_SPRITES) return;
+    int gx = (int16_t)rw(mem, ss + (uint16_t)(sp + 4)), gy = (int16_t)rw(mem, ss + (uint16_t)(sp + 6));
+    int sc = rw(mem, ss + (uint16_t)(sp + 8)), vh = (int16_t)rw(mem, ds + 0x2591);
+    uint16_t po = rw(mem, ss + (uint16_t)(sp + 10)), pseg = rw(mem, ss + (uint16_t)(sp + 12));
+    if (sc < 1 || vh < 8 || vh > VIEW_MAX) return;
+    static uint8_t data[16384];
+    uint32_t a = ((uint32_t)pseg << 4) + po;
+    Sprite *s = &f->spr[f->ns];
+    memset(s, 0, sizeof *s);
+    s->ox = (int16_t)rw(mem, ds + 0x08A9); s->oy = (int16_t)rw(mem, ds + 0x08AB);
+    float scale = sc / 256.f;
+
+    /* called from the aircraft and effects routine (add sp,0A; inc [bp-30])? */
+    uint32_t ret = ((uint32_t)rw(mem, ss + (uint16_t)(sp + 2)) << 4) + rw(mem, ss + sp);
+    static const uint8_t site[6] = {0x83, 0xC4, 0x0A, 0xFE, 0x46, 0xD0};
+    int have = 0, obj = -1;
+    if (ret < 0xA0000 && !memcmp(mem + ret, site, sizeof site)) {
+        uint32_t bp = c->r[BP];
+#define LOC(o) rw(mem, ss + (uint16_t)(bp - (o)))
+        obj = rw(mem, ss + (uint16_t)(bp + 0x0A)) & 0xFF;
+        /* the scale from the distance, without the steps */
+        uint32_t dist = (uint32_t)rd32(mem, ds + 0x228C), hi = dist >> 16;
+        float t;
+        if (hi) {
+            const uint8_t *tb = mem + ds + 0x12AA + (hi & 0xFF);
+            t = (float)tb[0] + ((float)tb[1] - (float)tb[0]) * (float)(dist & 0xFFFF) / 65536.f;
+        } else {
+            /* the table holds whole numbers, far away the same one a few
+             * times: the mean of the entries around */
+            float at = (float)dist / 256.f, sum = 0, wt = 0;
+            float r = at < 60.f ? 1.f + at / 30.f : 3.f;
+            for (int i = (int)ceilf(at - r); i <= at + r; i++) {
+                if (i < 0 || i > 256) continue;
+                float w = r - fabsf(i - at);
+                sum += w * mem[ds + 0x11AA + i]; wt += w;
+            }
+            t = wt > 0 ? sum / wt : mem[ds + 0x11AA + (dist >> 8)];
+        }
+        float raw = rw(mem, ds + 0x22EA), fac = h->spr_factor == 0xFFFF ? 1.f : h->spr_factor / 65536.f;
+        int g1 = (int)(raw * fac + 0.5f), twice = 0;
+        if (hi < 0x100 && (abs(g1 - sc) <= 1 || (twice = abs(2 * g1 - sc) <= 2)) && fabsf(t * 4.f - raw) <= 8.f) scale = t * 4.f * fac * (twice ? 2.f : 1.f) / 256.f;
+        /* the same picture in the large set */
+        uint16_t idx = LOC(0x14), small, large;
+        if (c->r[SI] == 1 && (LOC(4) & 0xFF) == 8) {
+            uint16_t k = (uint16_t)((LOC(0x34) & 0xFF) * 2);
+            small = rw(mem, ds + (uint16_t)(0xABA6 + k)); large = rw(mem, ds + (uint16_t)(0xAAC0 + k));
+        } else {
+            uint16_t k = (uint16_t)(c->r[DI] * 2);
+            small = rw(mem, ds + (uint16_t)(0xAA06 + k)); large = rw(mem, ds + (uint16_t)(0xA8FE + k));
+        }
+        uint32_t tab = ((uint32_t)rw(mem, ds + 0x99F4) << 4) + rw(mem, ds + 0x99F2), pg = ((uint32_t)rw(mem, ds + 0x9BBA) << 4) + rw(mem, ds + 0x9BB8);
+        if (small && large && idx >= small && idx - small < 80 && tab + 4u * 2048 < 0xA0000 && idx < 2048 && large + (idx - small) < 2048 &&
+            rw(mem, tab + 4u * idx) == po && rw(mem, tab + 4u * idx + 2) == pseg) {
+            uint32_t li = large + (uint32_t)(idx - small), lo = rw(mem, tab + 4 * li), lseg = rw(mem, tab + 4 * li + 2);
+            uint8_t page = mem[pg + li];
+            int hd = rw(mem, ds + 0x07F7);
+            if (page != 0xFF && rw(mem, ds + 0x07F5) && m->ems_on && lseg == 0xE000 && hd > 0 && hd < EMS_HANDLES && m->ems_handle_used[hd]) {
+                /* in expanded memory: pages page.. follow each other in the frame */
+                size_t k = 0, pos = (size_t)page * 16384 + lo;
+                while (k < sizeof data && (int)(pos >> 14) < m->ems_handle_pages[hd]) {
+                    data[k++] = m->ems[(size_t)m->ems_handle_map[hd][pos >> 14] * 16384 + (pos & 16383)];
+                    pos++;
+                }
+                s->img = sprites_get(h->sprites, data, k, &s->key);
+            } else {
+                uint32_t la = (lseg << 4) + lo;
+                size_t k = la < 0xA0000 && page == 0xFF ? 0xA0000 - la : 0;
+                s->img = sprites_get(h->sprites, mem + la, k > sizeof data ? sizeof data : k, &s->key);
+            }
+            /* the same view: half as large, give or take a pixel */
+            if (s->img >= 0) { have = 1; scale *= 0.5f; s->ox *= 2.f; s->oy *= 2.f; }
+        }
+#undef LOC
+    }
+    if (!have) {
+        for (size_t k = 0; k < sizeof data; k++) data[k] = gb(m, a + (uint32_t)k);
+        s->img = sprites_get(h->sprites, data, sizeof data, &s->key);
+        if (s->img < 0) return;
+    }
+    uint8_t exact;
+    HVert p = lookup_ex(h, gx, gy, &exact);
+    if (obj >= 0 && exact) p = sprite_steady(h, obj, gx, gy, (int16_t)rw(mem, ds + 0x2587) + (int16_t)rw(mem, ds + 0x2310), p);
+    s->x = p.x;
+    s->row = vh - p.y;
+    s->scale = scale;
+    float w = h->spr_angle * 6.2831853f / 65536.f;
+    s->turned = h->spr_angle != 0; s->c = cosf(w); s->s = sinf(w);
+    s->mirror = (rw(mem, ds + 0x086D) & 0x8000) != 0;
+    for (int i = 0; i < 16; i++) s->cmap[i] = mem[ds + 0x0DD9 + 2 * i];
+    HItem *it = new_item(f, IT_SPRITE);
+    if (!it) return;
+    it->first = (uint32_t)f->ns++; it->n = 1; it->trk = exact;
+    c->wo_tag = (uint16_t)(OWN_ITEM + f->ni - 1);
+}
+
 void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     HFrame *f = &h->fr[h->cur];
     uint8_t *mem = m->mem;
@@ -766,6 +923,9 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
         else if (leave) c->wo_tag = h->wo_sp > 0 ? h->wo_stack[--h->wo_sp] : 0;
     }
     switch (c->ip) {
+    case 0x02F1: h->spr_angle = rw(mem, ss + (uint16_t)(sp + 4)); break;
+    case 0x9230: h->spr_factor = rw(mem, ss + (uint16_t)(sp + 6)); break;
+    case 0x03CD: sprite(h, m, c, f, ds, ss, sp); break;
     case 0x663F: case 0x8A8B: case 0x8C6B:
         rerun_projection(h, m, c);
         break;
@@ -995,6 +1155,7 @@ static void items_from_owner(HFrame *f, const uint8_t *buf, int vw, int vh, floa
         }
     for (int k = 0; k < ni; k++) {
         HItem *it = &f->items[k];
+        if (it->type == IT_SPRITE) { if (!cnt[k]) it->col = 0xFF; continue; }
         if (it->trk || (it->type != IT_LINE && it->type != IT_POLY)) continue;
         if (!cnt[k]) { it->col = 0xFF; continue; }
         if (it->type == IT_LINE && it->col != 0xFF) {
@@ -1077,6 +1238,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
             memcpy(f->own, h->wo + (((uint32_t)seg << 4) - OWN_LO), (size_t)vw * vh * 2);
             f->own_ok = 1;
             items_from_owner(f, m->mem + ((uint32_t)seg << 4), vw, vh, bot + 1.5f);
+            f->vw = vw; f->vh = vh;
         }
         f->vw = vw; f->sx = sx; f->sy = sy;
         /* no record of the renderer's pixels: allow the ground everywhere */
@@ -1093,7 +1255,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
         for (int k = 0; k < 3; k++) if (k != h->pend && k != h->ready) { h->cur = k; break; }
     }
     f = &h->fr[h->cur];
-    f->ne = f->nv = f->ni = 0;
+    f->ne = f->nv = f->ni = f->ns = 0;
     f->cam_ok = 0;
     f->vw = 0;
     f->gseg = 0;
@@ -1169,10 +1331,12 @@ enum {
     SRC_POLY,    /* redrawn object (house, building, small far shape) */
     SRC_LINE,    /* redrawn line (road) */
     SRC_KEPT,    /* kept from the game's picture: aircraft, smoke, unknown */
+    SRC_SPRITE,  /* redrawn picture of an aircraft, smoke or an explosion */
 };
-static const uint8_t SRC_RGB[8][3] = {
+static const uint8_t SRC_RGB[9][3] = {
     {0, 0, 0}, {255, 0, 255}, {0, 255, 255}, {255, 255, 0},
     {40, 90, 255}, {255, 0, 0}, {255, 140, 0}, {255, 255, 255},
+    {0, 255, 0},
 };
 
 enum { BG_GAME, BG_GROUND, BG_HORIZON, BG_SKY };
@@ -1740,8 +1904,8 @@ static void hold_strip(Hires *h, uint8_t *hidx, const uint8_t *hsrc, int HW, int
              * aircraft, an explosion, smoke): those move every frame, and
              * held back they showed the band below the horizon through
              * them; and once such a pixel is gone, what comes after it */
-            if (!h->hold_ok || hsrc[i] == SRC_GAME || hsrc[i] == SRC_FILL || hsrc[i] == SRC_KEPT || h->hold_cand[c] == HOLD_KEPT) {
-                h->hold_col[c] = (uint8_t)cur; h->hold_cand[c] = hsrc[i] == SRC_KEPT ? HOLD_KEPT : 0xFFFF; continue;
+            if (!h->hold_ok || hsrc[i] == SRC_GAME || hsrc[i] == SRC_FILL || hsrc[i] == SRC_KEPT || hsrc[i] == SRC_SPRITE || h->hold_cand[c] == HOLD_KEPT) {
+                h->hold_col[c] = (uint8_t)cur; h->hold_cand[c] = hsrc[i] == SRC_KEPT || hsrc[i] == SRC_SPRITE ? HOLD_KEPT : 0xFFFF; continue;
             }
             if (cur == h->hold_col[c]) h->hold_cand[c] = 0xFFFF;
             else if (h->hold_cand[c] == cur) { h->hold_col[c] = (uint8_t)cur; h->hold_cand[c] = 0xFFFF; }
@@ -1828,6 +1992,8 @@ static void draw_items(Hires *h, const HFrame *f, const Target *t, int mark, con
                 paired[i] = paired[j] = 1;
                 break;
             }
+        } else if (it->type == IT_SPRITE) {
+            if (!mark && f->own_ok) sprites_draw(h->sprites, &f->spr[it->first], t->dst, t->smap, SRC_SPRITE, t->w, t->h, t->s);
         } else {
             HVert v[32];
             int nv = it->n > 32 ? 32 : it->n;
@@ -2188,12 +2354,15 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
                 for (int r = 0; r < vh; r++)
                     for (int x = 0; x < W; x++) {
                         int i = r * W + x;
-                        if (h->bgk1[i] != BG_GAME || f->gmask[i] || h->cov1[i]) continue;
+                        /* what is behind redrawn things too: a precise
+                         * aircraft covers less than the game's pixels */
+                        int behind = h->cov1[i] && f->own_ok && hires_aircraft && f->own[i] >= OWN_ITEM;
+                        if (h->bgk1[i] != BG_GAME || f->gmask[i] || (h->cov1[i] && !behind)) continue;
                         float v = map_v(gm, x + 0.5f, r + 0.5f);
                         if (v < gvh) continue;
                         int g = ground_row(v);
                         if (g < lo || g > hi + 1) continue;
-                        if (src[i] == skytab[g] || src[i] == skytab[ground_row(v - dv)] || src[i] == skytab[ground_row(v + dv)])
+                        if (behind || src[i] == skytab[g] || src[i] == skytab[ground_row(v - dv)] || src[i] == skytab[ground_row(v + dv)])
                             h->bgk1[i] = BG_SKY;
                     }
         }
@@ -2344,7 +2513,7 @@ screen:;
                         const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
                         for (int xx = 0; xx < n; xx++) {
                             if (hs[xx] == SRC_GAME) continue;
-                            const uint8_t *c = SRC_RGB[hs[xx] & 7];
+                            const uint8_t *c = SRC_RGB[hs[xx] <= SRC_SPRITE ? hs[xx] : 0];
                             uint32_t p = oo[xx];
                             oo[xx] = (p & 0xFF000000u) | ((((p >> 16) & 255) + c[2]) / 2) << 16 | ((((p >> 8) & 255) + c[1]) / 2) << 8 | (((p & 255) + c[0]) / 2);
                         }

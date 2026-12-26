@@ -11,6 +11,7 @@
 #include "game.h"
 #include "machine.h"
 #include "hires.h"
+#include "sprites.h"
 
 static void defaults(Config *c) { c->detail = 5; c->advanced = 0; }
 
@@ -30,13 +31,18 @@ static void ini_write(FILE *f, const Config *c) {
         "; Expanded memory (EMS) for the game: 1 (default) or 0. With it the game loads\n"
         "; its large pictures of the aircraft, with twice the detail close by. Without\n"
         "; it, it only has room for the small ones, as on a PC with 640 KB\n"
-        "ems=%d\n",
-        c->detail, c->advanced, ems);
+        "ems=%d\n"
+        "; Aircraft, smoke and explosions in the high-resolution 3D view (hires): 0 = as\n"
+        "; the game draws them, 1 = at the high resolution, 2 = also with smooth edges\n"
+        "; (default)\n"
+        "hires_aircraft=%d\n",
+        c->detail, c->advanced, ems, hires_aircraft);
 }
 
 static int ini_read(Config *c, const char *k, const char *v) {
     if (!strcmp(k, "detail")) { c->detail = atoi(v); return 1; }
     if (!strcmp(k, "advanced")) { c->advanced = atoi(v); return 1; }
+    if (!strcmp(k, "hires_aircraft")) { int n = atoi(v); hires_aircraft = n < 0 ? 0 : n > 2 ? 2 : n; return 1; }
     if (!strcmp(k, "ems")) { ems = atoi(v) != 0; return 1; }
     return 0;
 }
@@ -156,9 +162,10 @@ const GameInfo GAME = {
                 "; the CPU allows\n",
     .throttle = throttle,
     .view = &swotl_view,
-    .view_help = "; hires (experimental): draw the 3D view (ground, roads, buildings) at a\n"
+    .view_help = "; hires (experimental): draw the 3D view (ground, roads, buildings,\n"
+                 "; aircraft) at a\n"
                  "; higher resolution: 0 = off, 2, 3 or 4 = 640x400, 960x600 or 1280x800.\n"
-                 "; Aircraft, smoke and the cockpit stay as the game draws them. Only for\n"
+                 "; The cockpit stays as the game draws it. Only for\n"
                  "; the later release of the game (Air Combat Classics). With the CRT shader\n"
                  "; the picture goes through it as 400 lines, like the game on a VGA monitor.\n"
                  "; Ctrl+F4 switches between off and 4.\n",
