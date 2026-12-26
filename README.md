@@ -49,7 +49,7 @@ _Gameplay_
 - **Aircraft in high res mode** Aircraft, smoke, fire, explosions and parachutes are drawn at the high resolution, from the game's large set of pictures, with smooth edges and smooth movement (`hires_aircraft`).
 - **Smooth horizon and ground in high res mode** While banking, the horizon and the ground no longer jump up and down from frame to frame.
 - **Expanded memory (EMS)** The game loads its large pictures of the aircraft, also in the normal 320x200 mode (`ems`).
-- **CPU speed** The default is now 60 MIPS instead of 40, so that the flight view keeps its frame rate in a busy sky. An existing ini file keeps its own value (`mips`).
+- **CPU speed** The default is now 60 MIPS instead of 40, so that the flight view keeps its frame rate in a busy sky. An ini file that still has the old default of 40 is updated on the first start; any other value is kept (`mips`).
 - **Frame pacing** Ctrl+R switches `frame_pacing` while you fly. Off now holds 60 frames per second with even steps on monitors that 60 does not fit, such as 144 Hz.
 - **Icon** The program and its window have an icon of their own.
 - **Ground dots** The distance between the dots can be set (`ground_dots_spacing`).
@@ -286,7 +286,7 @@ Limits of this first version:
 ## Settings (`swotl-enhanced.ini`)
 
 - `mips`: the highest emulated CPU speed. The default is 60 (40 up to v0.2.25; an
-  existing ini file keeps its own value), enough for 60 frames per second at
+  ini file with 40 is updated once, any other value is kept), enough for 60 frames per second at
   `detail=5`. About 20 is a fast 486. More speed gives a smoother 3D view.
 - `frame_rate`: frames per second in the flight view, 60 by default. It does not
   change the speed of the game, only how evenly the picture moves. The game

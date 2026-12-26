@@ -155,6 +155,7 @@ const GameInfo GAME = {
     .joy_autocal = 1,
     .scan = scan,
     .default_mips = 60,   /* 60 frames per second at detail 5 (40: not a quarter of the time) */
+    .mips_before = 40, .mips_since = "0.2.32",
     .mips_help = "; Emulated CPU speed in million instructions per second (Ctrl+F11 / Ctrl+F12\n"
                  "; adjust it and save it here). About 20 is a fast 486. Higher gives a\n"
                  "; smoother 3D view, not a faster game. The speed is lowered automatically\n"
