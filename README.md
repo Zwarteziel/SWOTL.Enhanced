@@ -21,9 +21,9 @@ _Graphics_
 
 - **High res mode** An experimental high-res mode renders the ground, roads, buildings and aircraft at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
 
-- **Detailed aircraft** The game gets the 560K of expanded memory (EMS) its manual recommends. It then loads its large pictures of the aircraft, with twice the detail close by, and keeps the cockpit views in memory. `ems=0` gives the game of a PC without it. In high res mode the aircraft, smoke and explosions are also drawn at the high resolution, with smooth edges and smooth movement; `hires_aircraft=0` keeps them as the game draws them.
+- **Detailed aircraft** The game is allocated 560K of expanded memory (EMS), enabling it to load a detailed set of aircraft sprites keep cockpit views. In high res mode the aircraft, smoke and explosions are also drawn at the high resolution, with smooth edges and smooth movement. 
 
-- **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file; `ground_dots_spacing` sets the distance between them (120 feet by default, 80 to 2000).
+- **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file;
 
 - **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
 
@@ -43,17 +43,6 @@ _Gameplay_
 - **Mouse** The mouse is captured when you click in the window.
 
 - **Modified game copies** Some copies of SWOTL have a modified `NOTCAMP.OVL` that only works when the program is loaded at certain memory addresses. SWOTL Enhanced loads the game at an address where it works, so you get the *Choose a side* screen and clean menu text, just as in DOSBox. Unmodified copies are not affected.
-
-## New since v0.2.25
-
-- **Aircraft in high res mode** Aircraft, smoke, fire, explosions and parachutes are drawn at the high resolution, from the game's large set of pictures, with smooth edges and smooth movement (`hires_aircraft`).
-- **Smooth horizon and ground in high res mode** While banking, the horizon and the ground no longer jump up and down from frame to frame.
-- **Expanded memory (EMS)** The game loads its large pictures of the aircraft, also in the normal 320x200 mode (`ems`).
-- **CPU speed** The default is now 60 MIPS instead of 40, so that the flight view keeps its frame rate in a busy sky. An ini file that still has the old default of 40 is updated on the first start; any other value is kept (`mips`).
-- **Frame pacing** Ctrl+R switches `frame_pacing` while you fly. Off now holds 60 frames per second with even steps on monitors that 60 does not fit, such as 144 Hz.
-- **Icon** The program and its window have an icon of their own.
-- **Ground dots** The distance between the dots can be set (`ground_dots_spacing`).
-- **Fixed** Stuttering sound, and moments where the game ran faster than 100%, on some monitors.
 
 ## Installation
 
