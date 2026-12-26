@@ -66,6 +66,7 @@ comments in the file are not carried over.
 | F12 | Screenshot (`swotlNNNN.bmp`) |
 | Ctrl+F11 / Ctrl+F12 | Lower / raise the CPU speed limit |
 | Ctrl+F9 | Show speed, frame rate and CPU speed in the picture (they are always in the title bar) |
+| Ctrl+R | Frame pacing `on` / `fps`: evenly shown (48 on 144 Hz) or 60 frames per second (saved in the ini file) |
 | Ctrl+F6 | CRT shader on/off (saved in the ini file) |
 | Ctrl+D | Ground dots on/off (saved; they show in the high-resolution 3D view) |
 | Ctrl+F4 | High-resolution 3D view on/off (experimental, saved in the ini file) |
@@ -283,8 +284,13 @@ Limits of this first version:
   ticks: 60 on a 60 or 120 Hz monitor (4 ticks), 48 on 144 Hz (5 ticks; 72
   would be 3, 3 and 4 ticks by turns, and the fields would tremble). When the
   game cannot draw that many (a busy sky at the CPU speed set), it gets a lower
-  rate until it can again; a higher `mips` helps. `frame_rate=0`: as many as
-  the CPU allows.
+  rate until it can again; a higher `mips` helps (at `detail=5`, 60 frames per
+  second need about 60). `frame_rate=0`: as many as the CPU allows.
+- `frame_pacing`: `on` (default) as above. `fps` keeps 60 where it does not fit
+  the monitor, such as 144 Hz: more frames, each still exactly 4 ticks of the
+  game's timer, but on the screen for 2 and 3 refreshes by turns. No difference
+  on 60 and 120 Hz. Ctrl+R changes between the two. `off`: exactly
+  `frame_rate`, fitted to nothing.
 - `detail`: ground detail, 1 to 5.
 - `advanced`: advanced flight controls (rudder).
 - `ems`: `1` (default) or `0`. Expanded memory for the game. Without it the
