@@ -73,6 +73,12 @@ typedef struct GameInfo {
      * 0 = the core default (40). The 1988/1989 games run per frame, so their
      * speed follows the CPU speed: they get the speed of their machines. */
     double default_mips;
+    /* a changed default: an ini file written by a version before mips_since
+     * ("0.2.32") that still has mips=mips_before (the old default) gets
+     * default_mips, once. Any other value is the player's own and stays.
+     * NULL = none */
+    double mips_before;
+    const char *mips_since;
     /* default frame_rate=: frames per second held in the 3D view (the CPU
      * runs up to 3x faster in heavy scenes and waits in light ones), so a
      * game that runs per frame keeps its speed when the screen gets busy;

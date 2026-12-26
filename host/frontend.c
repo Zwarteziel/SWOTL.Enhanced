@@ -1756,6 +1756,20 @@ static void build_args(App *a, char *out, size_t n, int have_pad) {
     if (GAME.build_args) GAME.build_args(&a->cfg, joy, out, n);
 }
 
+/* "0.2.32" as one number to compare; 0 when there is none */
+static int version_num(const char *s) {
+    int a = 0, b = 0, c = 0;
+    return sscanf(s, "%d.%d.%d", &a, &b, &c) == 3 ? a * 1000000 + b * 1000 + c : 0;
+}
+
+/* the version in the first line of an ini file ("; <name> v0.2.25 settings");
+ * 0 when it has none (the first versions) */
+static int ini_version(const char *line) {
+    const char *e = strstr(line, " settings"), *v = NULL;
+    for (const char *p = line; (p = strstr(p, " v")) && (!e || p < e); p += 2) v = p + 2;
+    return v ? version_num(v) : 0;
+}
+
 int main(int argc, char **argv) {
     static App app;
     App *a = &app;
@@ -1783,6 +1797,8 @@ int main(int argc, char **argv) {
             /* 0.1.0 of the Battlehawks and TFH ports wrote the core default
              * mips=40, far too fast for these games */
             if (GAME.default_mips > 0 && strstr(first, " v0.1.0 settings") && a->cfg.mips == 40) a->cfg.mips = GAME.default_mips;
+            if (GAME.mips_since && a->cfg.mips == GAME.mips_before && ini_version(first) < version_num(GAME.mips_since))
+                a->cfg.mips = GAME.default_mips;
             char bak[1300]; snprintf(bak, sizeof bak, "%s.bak", ini);
             remove(bak);
             rename(ini, bak);
