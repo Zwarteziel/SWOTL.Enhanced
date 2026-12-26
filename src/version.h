@@ -2,6 +2,6 @@
  * file properties. */
 #ifndef SWOTL_VERSION_H
 #define SWOTL_VERSION_H
-#define APP_VERSION "0.2.27"
-#define APP_VERSION_NUM 0,2,27,0
+#define APP_VERSION "0.2.28"
+#define APP_VERSION_NUM 0,2,28,0
 #endif
