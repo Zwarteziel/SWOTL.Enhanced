@@ -1,4 +1,4 @@
-# Original icons for BOB Enhanced and BH1942 Enhanced: a national insignia of
+# Original icons for BOB, BH1942 and SWOTL Enhanced: a national insignia of
 # the period with a fighter seen from above, drawn as vectors at 1024 px and
 # scaled down. GPL-3.0-or-later.
 import sys, math
@@ -32,6 +32,33 @@ def dauntless(col):
     d.rectangle((380, 160, 644, 178), fill=col)      # propeller
     return im
 
+def me262(col):
+    """swept wing with an engine under each half, pointed nose, no propeller"""
+    im = Image.new('RGBA', (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    for m in (1, -1):
+        f = lambda pts: [(512 + m * x, y) for x, y in pts]
+        d.polygon(f([(0, 385), (60, 392), (440, 520), (456, 545), (440, 572), (190, 545), (60, 560), (0, 560)]), fill=col)  # wing
+        d.polygon(f([(150, 375), (222, 375), (236, 420), (236, 560), (212, 640), (160, 640), (136, 560), (136, 420)]), fill=col)  # engine
+        d.polygon(f([(0, 770), (160, 830), (166, 850), (156, 870), (0, 850)]), fill=col)  # tailplane
+    d.polygon([(512, 90), (486, 130), (458, 230), (446, 380), (450, 560), (478, 760), (500, 915), (524, 915), (546, 760), (574, 560), (578, 380), (566, 230), (538, 130)], fill=col)  # fuselage
+    return im
+
+def balkenkreuz(white=150, black=88):
+    """the straight-armed cross on the wings, on the pale blue of the undersides"""
+    im = Image.new('RGBA', (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    ell(d, 512, 512, 500, 500, (58, 66, 60, 255))
+    ell(d, 512, 512, 460, 460, (140, 170, 184, 255))
+    L = 384
+    for w, c in ((white, (240, 240, 235, 255)), (black, (24, 25, 27, 255))):
+        d.rectangle((512 - w, 512 - L, 512 + w, 512 + L), fill=c)
+        d.rectangle((512 - L, 512 - w, 512 + L, 512 + w), fill=c)
+    # the white only runs along the sides: the ends of the bars are open
+    return im
+
+def balkenkreuz_16():
+    """for 16 px: the edges of the bars on whole pixels"""
+    return balkenkreuz(128, 64)
+
 def raf_roundel():
     im = Image.new('RGBA', (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
     for r, c in ((500, (232, 190, 40)), (440, (30, 50, 120)), (300, (240, 240, 235)), (170, (190, 30, 40))):
@@ -55,14 +82,19 @@ def shrink(im, f):
     out = Image.new('RGBA', (S, S), (0, 0, 0, 0)); o = (S - small.size[0]) // 2
     out.paste(small, (o, o), small); return out
 
-def compose(badge, plane, angle):
+def compose(badge, plane, angle, col=(38, 40, 42, 255), edge=None):
     base = badge.copy()
     p0 = plane
     plane = lambda col: shrink(p0(col), 0.82)
     shadow = rot(plane((0, 0, 0, 110)), angle).resize((S, S))
     sh = Image.new('RGBA', (S, S), (0, 0, 0, 0)); sh.paste(shadow, (22, 30), shadow)
     base = Image.alpha_composite(base, sh)
-    base = Image.alpha_composite(base, rot(plane((38, 40, 42, 255)), angle))
+    if edge:  # a line around the plane, for a light one on a dark and white insignia
+        from PIL import ImageFilter
+        a = rot(plane((0, 0, 0, 255)), angle).getchannel('A').filter(ImageFilter.MaxFilter(25))
+        e = Image.new('RGBA', (S, S), edge); e.putalpha(a)
+        base = Image.alpha_composite(base, e)
+    base = Image.alpha_composite(base, rot(plane(col), angle))
     return base
 
 def sizes(big, badge, name):
@@ -73,15 +105,17 @@ def sizes(big, badge, name):
     out[0].save(name + '-256.png'); out[2].save(name + '-32.png'); out[3].save(name + '-16.png')
     return out
 
-GAMES = {'bob': (raf_roundel, spitfire), 'bh': (us_star, dauntless)}
+GAMES = {'bob': (raf_roundel, spitfire, {}), 'bh': (us_star, dauntless, {}),
+         'swotl': (balkenkreuz, me262, {'col': (214, 66, 48, 255), 'edge': (24, 25, 27, 255)})}
+SMALL = {'swotl': balkenkreuz_16}   # another insignia for 16 px
 
 if __name__ == '__main__':
-    # make_icons.py <bob|bh> <out dir>: <game>.ico (256/48/32/16) for the .exe
+    # make_icons.py <bob|bh|swotl> <out dir>: <game>.ico (256/48/32/16) for the .exe
     # and icon.inc (48/32/16 as C arrays, 0xAARRGGBB) for the window
     import os
     game, out = sys.argv[1], sys.argv[2]
-    badge, plane = GAMES[game]
-    ims = sizes(compose(badge(), plane, -35), badge(), os.path.join(out, game))
+    badge, plane, look = GAMES[game]
+    ims = sizes(compose(badge(), plane, -35, **look), SMALL.get(game, badge)(), os.path.join(out, game))
     for f in ('-256.png', '-32.png', '-16.png'): os.remove(os.path.join(out, game + f))
     with open(os.path.join(out, 'icon.inc'), 'w') as f:
         f.write('/* made by core/tools/make_icons.py %s - do not edit */\n' % game)
