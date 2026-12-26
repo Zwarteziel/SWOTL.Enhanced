@@ -141,11 +141,11 @@ static void config_write(const char *path, const Config *c) {
                    "; up to 2%% faster or slower so that every frame lasts the same number of\n"
                    "; its ticks (60 on 60 and 120 Hz, 48 on 144 Hz). When the game cannot draw\n"
                    "; that many (a busy sky), a lower rate until it can again.\n"
-                   "; on = as above. fps = keep to frame_rate where it does not fit the\n"
+                   "; on = as above. off = keep to frame_rate where it does not fit the\n"
                    "; monitor: 60 on 144 Hz, every frame the same number of ticks, but on the\n"
                    "; screen for 2 and 3 refreshes by turns; no difference on 60 and 120 Hz.\n"
-                   "; off = exactly frame_rate, fitted to nothing. Ctrl+R changes on / fps\n"
-                   "frame_pacing=%s\n", GAME.fps_help, c->frame_rate, c->frame_pacing == 2 ? "fps" : c->frame_pacing ? "on" : "off");
+                   "; Ctrl+R switches it\n"
+                   "frame_pacing=%s\n", GAME.fps_help, c->frame_rate, c->frame_pacing ? "on" : "off");
     else if (GAME.default_fps > 0 && GAME.fps_help)
         fprintf(f, "%sframe_rate=%g\n"
                    "; Fit the frame rate to the monitor, so that every frame stays on the\n"
@@ -397,7 +397,7 @@ static void config_load(Config *cfg, const char *path) {
         int other = strcmp(section, "display") && strcmp(section, "gamepad") && strcmp(section, "gamepad_layer") && strcmp(section, "joystick");
         if (other) {
             if (!strcmp(k, "gamedir")) snprintf(cfg->gamedir, sizeof cfg->gamedir, "%s", v);
-            else if (!strcmp(k, "frame_pacing")) cfg->frame_pacing = !strcmp(v, "fps") || !strcmp(v, "2") ? 2 : !strcmp(v, "on") || !strcmp(v, "1");
+            else if (!strcmp(k, "frame_pacing")) cfg->frame_pacing = !strcmp(v, "on") || !strcmp(v, "1");
             else if (!strcmp(k, "frame_rate")) { cfg->frame_rate = atof(v); if (cfg->frame_rate < 0) cfg->frame_rate = 0; if (cfg->frame_rate > 200) cfg->frame_rate = 200; }
             else if (!strcmp(k, "mips")) { cfg->mips = atof(v); if (cfg->mips < 0.5) cfg->mips = 0.5; if (cfg->mips > 400) cfg->mips = 400; }
             else if (GAME.ini_read && GAME.ini_read(cfg, k, v)) { /* game-specific */ }
@@ -622,8 +622,8 @@ typedef struct {
     int hires_told;        /* "not supported" message shown */
     double refresh;        /* monitor refresh rate (Hz), 0 unknown */
     int pace_n;            /* monitor frames per game frame, 0 = no pacing */
-    int pace_kmore;        /* the same in timer ticks per frame (frame_pacing=fps) */
-    int pace_fits;         /* frame_rate itself fits the monitor: frame_pacing on and fps are the same */
+    int pace_kmore;        /* the same in timer ticks per frame (frame_pacing=off) */
+    int pace_fits;         /* frame_rate itself fits the monitor: frame_pacing on and off are the same */
     int pace_more;         /* of which added because the game cannot keep up (fps_by_clock) */
     double pace_rate;      /* frame rate given to the machine */
     double pace_wall, pace_emu, pace_avg;
@@ -741,12 +741,12 @@ static void set_game_rate(App *a, double r) {
     if (GAME.frame_by_retrace) machine_set_retrace(a->m, r, 1);
     else machine_set_frame_rate(a->m, r);
 }
-/* frame_pacing=fps, for a game that moves by the clock: where frame_rate does
+/* frame_pacing=off, for a game that moves by the clock: where frame_rate does
  * not fit the monitor (60 on 144 Hz) it is kept, and every frame still lasts
  * the same whole number of the game's timer ticks (the timer at most 2%
  * faster or slower). So the world moves by even steps; only the time a frame
  * stays on the screen varies, 2 and 3 refreshes by turns. Returns 0 where
- * frame_rate fits the monitor, or no number of ticks fits: then as "on". */
+ * frame_rate fits the monitor (then as "on") or no number of ticks fits it. */
 static int apply_rate_ticks(App *a) {
     a->pace_fits = 0;
     double want = a->cfg.frame_rate;
@@ -755,7 +755,7 @@ static int apply_rate_ticks(App *a) {
         int n = (int)(a->refresh / want + 0.5);
         a->pace_fits = n >= 1 && fabs(a->refresh / n / want - 1.0) <= 0.03;
     }
-    if (a->cfg.frame_pacing != 2 || a->pace_fits || !machine_in_3d(a->m)) return 0;
+    if (a->cfg.frame_pacing || a->pace_fits || !machine_in_3d(a->m)) return 0;
     double th = machine_timer_hz(a->m);
     int k0 = (int)(th / want + 0.5);
     if (th <= 30 || k0 < 1 || fabs(k0 * want / th - 1.0) > 0.02) return 0;
@@ -777,7 +777,7 @@ static int apply_rate_ticks(App *a) {
 static void apply_rate(App *a) {
     a->pace_n = 0;
     if (apply_rate_ticks(a)) return;
-    if (a->cfg.frame_pacing && a->cfg.frame_rate > 0 && a->refresh >= 30 && a->pace_avg > 0.7 / a->refresh) {
+    if ((a->cfg.frame_pacing || a->pace_fits) && a->cfg.frame_rate > 0 && a->refresh >= 30 && a->pace_avg > 0.7 / a->refresh) {
         /* the number of refreshes per frame that comes closest to frame_rate;
          * more than 12% off (e.g. 30 fps on a 75 Hz monitor: 25 or 37.5) would
          * change the speed of a game that runs per frame too much, so then
@@ -2113,15 +2113,11 @@ int main(int argc, char **argv) {
                 if (sc == SDL_SCANCODE_R && (e.key.mod & SDL_KMOD_CTRL) && GAME.fps_by_clock && a->cfg.frame_rate > 0) {
                     /* evenly shown, or frame_rate where it does not fit the monitor */
                     if (down && !e.key.repeat) {
-                        a->cfg.frame_pacing = a->cfg.frame_pacing == 2 ? 1 : 2;
+                        a->cfg.frame_pacing = !a->cfg.frame_pacing;
                         a->pace_more = a->pace_kmore = 0;
                         a->pace_rate = -1; apply_rate(a);
-                        ini_set(a->ini_path, "game", "frame_pacing", a->cfg.frame_pacing == 2 ? "fps" : "on");
-                        char msg[128];
-                        if (a->pace_fits) snprintf(msg, sizeof msg, "Frame pacing: no difference, %g fps fits this %.0f Hz monitor (saved)", a->cfg.frame_rate, a->refresh);
-                        else if (a->cfg.frame_pacing == 2) snprintf(msg, sizeof msg, "Frame pacing: %g fps, more frames (saved)", a->cfg.frame_rate);
-                        else snprintf(msg, sizeof msg, "Frame pacing: fitted to the %.0f Hz monitor, evenly shown (saved)", a->refresh);
-                        set_status(a, msg);
+                        ini_set(a->ini_path, "game", "frame_pacing", a->cfg.frame_pacing ? "on" : "off");
+                        set_status(a, a->cfg.frame_pacing ? "Frame pacing: on" : "Frame pacing: off");
                         send_key(a, 0x1D, 0);
                     }
                     break;
