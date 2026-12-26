@@ -12,6 +12,7 @@
 #include "machine.h"
 #include "hires.h"
 #include "sprites.h"
+#include "icon.inc"
 
 static void defaults(Config *c) { c->detail = 5; c->advanced = 0; }
 
@@ -138,6 +139,8 @@ static const GameView swotl_view = {
 const GameInfo GAME = {
     .name = "SWOTL Enhanced",
     .short_name = "swotl",
+    .icon = icon_px,
+    .icon_size = icon_px_size,
     .exe = {"SWOTL.EXE", NULL},
     .files_hint = " and the FE, AC, CP, FX and MIS folders",
     .original = "Secret Weapons of the Luftwaffe (1991)",

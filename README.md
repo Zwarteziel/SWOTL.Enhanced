@@ -51,6 +51,7 @@ _Gameplay_
 - **Expanded memory (EMS)** The game loads its large pictures of the aircraft, also in the normal 320x200 mode (`ems`).
 - **CPU speed** The default is now 60 MIPS instead of 40, so that the flight view keeps its frame rate in a busy sky. An existing ini file keeps its own value (`mips`).
 - **Frame pacing** Ctrl+R switches `frame_pacing` while you fly. Off now holds 60 frames per second with even steps on monitors that 60 does not fit, such as 144 Hz.
+- **Icon** The program and its window have an icon of their own.
 - **Ground dots** The distance between the dots can be set (`ground_dots_spacing`).
 - **Fixed** Stuttering sound, and moments where the game ran faster than 100%, on some monitors.
 
