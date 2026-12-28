@@ -28,6 +28,7 @@
  *         pixel of the 3D buffer: the CPU notes for each pixel which of
  *         them wrote it last (see owner tracking). */
 #include "hires.h"
+#include "light.h"
 #include "machine.h"
 #include "dots.h"
 #include "sprites.h"
@@ -938,6 +939,25 @@ static void sprite(Hires *h, Machine *m, CPU *c, HFrame *f, uint32_t ds, uint32_
     c->wo_tag = (uint16_t)(OWN_ITEM + f->ni - 1);
 }
 
+static void read_camera(HFrame *f, const uint8_t *mem, uint32_t ds) {
+    /* the camera of this frame, for the ground dots. The roll is
+     * the full angle in every orientation ([25D0]: the renderer's
+     * own frame, which turns with the bank), so the dots are
+     * placed on the screen the same way in all of them. */
+#define CS_(o) ((int16_t)rw(mem, ds + (o)) < 0 ? -1.0 : 1.0)
+#define CM_(o) (rw(mem, ds + (o)) / 65536.0)
+    f->cam[0] = rd32(mem, ds + 0x2276); f->cam[1] = rd32(mem, ds + 0x227A); f->cam[2] = rd32(mem, ds + 0x227E);
+    f->M[0][0] = CM_(0x224E) * CS_(0x225E);  f->M[0][1] = -CM_(0x2250) * CS_(0x2260); f->M[0][2] = 0;
+    f->M[1][0] = -CM_(0x2258) * CS_(0x2268); f->M[1][1] = -CM_(0x225A) * CS_(0x226A); f->M[1][2] = CM_(0x2252) * CS_(0x2262);
+    f->M[2][0] = CM_(0x2256) * CS_(0x2266);  f->M[2][1] = CM_(0x225C) * CS_(0x226C);  f->M[2][2] = CM_(0x2254) * CS_(0x2264);
+    f->rc = CM_(0x2270) * CS_(0x2274); f->rs = CM_(0x226E) * CS_(0x2272);
+    f->cxo = (int16_t)rw(mem, ds + 0x2587) + (int16_t)rw(mem, ds + 0x2310);
+    f->cyo = -(double)(int16_t)rw(mem, ds + 0x2314) + (int16_t)rw(mem, ds + 0x2595) + (int16_t)rw(mem, ds + 0x2312);
+    f->cam_ok = 1;
+#undef CS_
+#undef CM_
+}
+
 void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     HFrame *f = &h->fr[h->cur];
     uint8_t *mem = m->mem;
@@ -993,22 +1013,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     case 0x7621: {
         h->gitem = -1;
         if (h->dots_ok) {
-            /* the camera of this frame, for the ground dots. The roll is
-             * the full angle in every orientation ([25D0]: the renderer's
-             * own frame, which turns with the bank), so the dots are
-             * placed on the screen the same way in all of them. */
-#define CS_(o) ((int16_t)rw(mem, ds + (o)) < 0 ? -1.0 : 1.0)
-#define CM_(o) (rw(mem, ds + (o)) / 65536.0)
-            f->cam[0] = rd32(mem, ds + 0x2276); f->cam[1] = rd32(mem, ds + 0x227A); f->cam[2] = rd32(mem, ds + 0x227E);
-            f->M[0][0] = CM_(0x224E) * CS_(0x225E);  f->M[0][1] = -CM_(0x2250) * CS_(0x2260); f->M[0][2] = 0;
-            f->M[1][0] = -CM_(0x2258) * CS_(0x2268); f->M[1][1] = -CM_(0x225A) * CS_(0x226A); f->M[1][2] = CM_(0x2252) * CS_(0x2262);
-            f->M[2][0] = CM_(0x2256) * CS_(0x2266);  f->M[2][1] = CM_(0x225C) * CS_(0x226C);  f->M[2][2] = CM_(0x2254) * CS_(0x2264);
-            f->rc = CM_(0x2270) * CS_(0x2274); f->rs = CM_(0x226E) * CS_(0x2272);
-            f->cxo = (int16_t)rw(mem, ds + 0x2587) + (int16_t)rw(mem, ds + 0x2310);
-            f->cyo = -(double)(int16_t)rw(mem, ds + 0x2314) + (int16_t)rw(mem, ds + 0x2595) + (int16_t)rw(mem, ds + 0x2312);
-            f->cam_ok = 1;
-#undef CS_
-#undef CM_
+            read_camera(f, mem, ds);
         }
         if (f->ne > h->pass_start) {
             HItem *it = new_item(f, IT_GROUND);
@@ -1212,6 +1217,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
     int vh = h->ds ? (int16_t)rw(m->mem, ds + 0x2591) : 0;
     int bot = h->ds ? (int16_t)rw(m->mem, ds + 0x2593) : 0;
     int vw = h->ds ? (int16_t)rw(m->mem, ds + 0x2583) : 0;
+    if (h->ds && h->dots_ok && !f->cam_ok) read_camera(f, m->mem, ds);   /* only sky in view */
     /* the present routine copies the view to the screen at [257F] */
     int off = h->ds ? rw(m->mem, ds + 0x257F) : 0, sx = off % 320, sy = off / 320;
     int vok = vw >= 16 && vw <= 320 && vh > 8 && vh <= VIEW_MAX && sx + vw <= 320 && sy + vh <= 200;
@@ -2054,6 +2060,17 @@ static void draw_dots(const HFrame *f, int n, int grid, int spacing, uint32_t *p
     dots_ground(&c, f->cam[0], f->cam[1], f->cam[2], dot_emit, &d);
 }
 
+/* the light at one row of corners of the game's pixels (see draw_dots for
+ * the projection, here the other way round) */
+static void light_row(const HFrame *f, int W, double y, float *glow, float *haze) {
+    double b = (f->bot - y - f->cyo) * (256.0 / 233);
+    for (int x = 0; x <= W; x++) {
+        double a = x - f->cxo, X = f->rc * a + f->rs * b, Y = -f->rs * a + f->rc * b, d[3];
+        for (int i = 0; i < 3; i++) d[i] = f->M[0][i] * X + f->M[1][i] * Y + f->M[2][i] * 180;
+        light_ray(d, f->cam[2] > 0 ? f->cam[2] : 0, glow + x, haze + x);
+    }
+}
+
 int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
     if (!h || h->found <= 0 || h->ready < 0 || n < 2 || n > 8) return 0;
     if (m->vmode != 0x13 || m->planar) return dbg_why("mode", m->vmode, m->planar);
@@ -2483,7 +2500,14 @@ screen:;
             if ((i >= 140 && i < 156) || (i >= 124 && i < 132)) water[i] = 1;
         }
     }
+    int light = f->cam_ok && h->dots_ok && h->ds && light_begin(m, (uint32_t)h->ds << 4);
+    static float lg[2][321], lz[2][321]; const uint32_t *ltab[256] = {0}; uint32_t cock[256];
+    if (light) { for (int i = 0; i < 256; i++) cock[i] = i >= L_SKY0 && i <= L_LAND1 ? *light_table(m, i) : light_cockpit(pal[i & mask]);   /* sky and ground in the gunsight's glass too */ light_row(f, W, 0, lg[1], lz[1]); }
     for (int Y = 0; Y < 200; Y++) {
+        if (light && Y >= sy && Y < sy + vh) {
+            memcpy(lg[0], lg[1], sizeof lg[0]); memcpy(lz[0], lz[1], sizeof lz[0]);
+            light_row(f, W, Y - sy + 1, lg[1], lz[1]);
+        }
         for (int X = 0; X < 320; X++) {
             uint8_t v = vram[Y * 320 + X];
             uint32_t *o = out + (size_t)Y * n * OW + (size_t)X * n;
@@ -2496,6 +2520,19 @@ screen:;
                 for (int yy = 0; yy < n; yy++) {
                     const uint8_t *hi = h->hidx + (size_t)(y * n + yy) * HW + x * n;
                     uint32_t *oo = o + (size_t)yy * OW;
+                    if (light) {
+                        const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
+                        float fy = (yy + .5f) / n;
+                        float g0 = lg[0][x] + (lg[1][x] - lg[0][x]) * fy, g1 = lg[0][x + 1] + (lg[1][x + 1] - lg[0][x + 1]) * fy;
+                        float z0 = lz[0][x] + (lz[1][x] - lz[0][x]) * fy, z1 = lz[0][x + 1] + (lz[1][x + 1] - lz[0][x + 1]) * fy;
+                        for (int xx = 0; xx < n; xx++) {
+                            float fx = (xx + .5f) / n; int c = hi[xx];
+                            /* aircraft and smoke stand in the air, not on the ground behind them */
+                            float z = hs[xx] == SRC_SPRITE || (hs[xx] == SRC_KEPT && (c < L_LAND0 || c > L_LAND1)) ? 0 : z0 + (z1 - z0) * fx;
+                            if (!ltab[c]) ltab[c] = light_table(m, c);
+                            oo[xx] = ltab[c][(int)(z + .5f) * L_GLOW + (int)(g0 + (g1 - g0) * fx + .5f)];
+                        }
+                    } else
                     for (int xx = 0; xx < n; xx++) oo[xx] = pal[hi[xx] & mask];
                     if (dots) {
                         const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
@@ -2520,7 +2557,7 @@ screen:;
                     }
                 }
             } else {
-                uint32_t c = pal[v & mask];
+                uint32_t c = light ? cock[v] : pal[v & mask];
                 for (int yy = 0; yy < n; yy++) {
                     uint32_t *oo = o + (size_t)yy * OW;
                     for (int xx = 0; xx < n; xx++) oo[xx] = c;
