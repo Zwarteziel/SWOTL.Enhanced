@@ -260,8 +260,9 @@ back. That takes away most of this flicker; the price is that the strip runs
 one frame behind when something new appears in it. On by default, not saved.
 
 Limits of this first version:
-- Only for the later release of the game (LucasArts Air Combat Classics). With
-  the 1991 release the setting has no effect and a message says so.
+- For the release of August 1991 and the later one in LucasArts Air Combat
+  Classics. With any other release the setting has no effect and a message says
+  so.
 - All views from the cockpit (forward, side, shoulder, rear and up), and in
   the B-17 also the gunner and bombardier positions. The aircraft's own wing
   in the side views and the frames of the turrets are pixel art and stay as

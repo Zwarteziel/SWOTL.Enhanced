@@ -1,7 +1,6 @@
 /* SWOTL Enhanced - light that follows the mission clock. GPL-3.0-or-later.
  *
- * The game keeps the time of the mission: hour DS:639E, minute DS:6461,
- * second DS:66A0; it shows in the cockpit's clock. From 6 to 21 hours it also
+ * The game keeps the time of the mission (see Vars in hires.c); it shows in the cockpit's clock. From 6 to 21 hours it also
  * draws a sun that moves from east to west: angle 1456 + 29855 * (minutes
  * since six) / 900 of 65536 (8 degrees at six, overhead at half past one, 172
  * degrees at nine), east = cos, up = sin. The light here goes with that sun.
@@ -69,9 +68,8 @@ static float day_band(uint32_t c, int b, float p, int i) {
     return mix(ch(c, i), mix(soft[b][i], soft[b + 1][i], p), .6f);
 }
 
-int light_begin(const Machine *m, uint32_t ds) {
+int light_begin(const Machine *m, int hh, int mm, int ss) {
     if (!light_mode) return 0;
-    int hh = m->mem[ds + 0x639E], mm = m->mem[ds + 0x6461], ss = m->mem[ds + 0x66A0];
     if (hh > 23 || mm > 59 || ss > 59) return 0;
     /* the game blacks out its colours before another screen comes, with the
      * flight still in the picture: go with it. Colour 107 is the high sky,

@@ -2,7 +2,8 @@
  *
  * Addresses below are offsets in the resident code segment of SWOTL.EXE of
  * the later release (LucasArts Air Combat Classics). They are only used after
- * the bytes at each of them have been checked. Notes on how they were found
+ * the bytes at each of them have been checked. The first release (1991)
+ * has the same code there, with its variables 24 bytes lower (see Vars). Notes on how they were found
  * are in the project documentation.
  *
  *   6667  projection: [22BA],[22BE],[22C2] -> screen x [22DE] (32 bit) and
@@ -109,6 +110,21 @@ enum { OWN_GROUND = 0x8001, OWN_POLY, OWN_SPAN, OWN_LINE, OWN_OBJECT, OWN_SKY };
 typedef struct { int32_t x, y; float fx, fy; uint32_t gen; } HSlot;
 
 #define ST_N 256 /* rows kept by stabilize */
+/* The two releases of the game: Air Combat Classics (1993), for which all
+ * addresses here are written, and the first one (August 1991). Their 3D code
+ * is the same, at the same places; its variables lie 24 bytes lower in the
+ * data segment. So 'ds' in this file is the address of the data segment, less
+ * these 24 bytes in the first release. What lies elsewhere is in Vars. */
+typedef struct {
+    int shift;
+    uint16_t tab, page, large, small, plarge, psmall;   /* pictures (see sprite) */
+    uint16_t hour, minute, second;
+} Vars;
+static const Vars releases[2] = {
+    {0, 0x99F2, 0x9BB8, 0xA8FE, 0xAA06, 0xAAC0, 0xABA6, 0x639E, 0x6461, 0x66A0},
+    {24, 0x994A + 24, 0x9B0E + 24, 0xA7B6 + 24, 0xA8BC + 24, 0xA970 + 24, 0xAA54 + 24, 0x633A + 24, 0x6400 + 24, 0x6640 + 24},
+};
+
 struct Hires {
     int found;           /* 1 = routines found, -1 = not supported, 0 = not yet */
     uint16_t cs;
@@ -129,6 +145,7 @@ struct Hires {
     uint8_t *hidx; size_t hidx_size;
     uint8_t *dmask;      /* ground (and water if wanted) per hires pixel, for the ground dots */
     uint8_t *bmask;      /* per hires pixel: ground shape with houses on it (no dots) */
+    const Vars *rel;     /* the release of the game */
     int dots_ok;         /* the camera routine is where it is expected */
     uint16_t *wo;        /* owner per byte of OWN_LO..+OWN_LEN (cpu.h wo_*) */
     SpriteCache *sprites; int spr_ok; /* the routines around 03CD are where they are expected */
@@ -199,31 +216,42 @@ struct Hires {
 
 static int dbg_on(void);
 
-static const struct { uint16_t off; uint8_t len; uint8_t b[12]; } sigs[] = {
-    {0x6667, 10, {0xC7, 0x06, 0xD8, 0x22, 0xB4, 0x00, 0xA1, 0xBA, 0x22, 0xE8}},
-    {0x669B, 9, {0xC7, 0x06, 0xD8, 0x22, 0xB4, 0x00, 0xA1, 0xBE, 0x22}},
-    {0x663C, 3, {0xE8, 0x28, 0x00}},
-    {0x8A88, 3, {0xE8, 0xDC, 0xDB}},
-    {0x8C68, 3, {0xE8, 0xFC, 0xD9}},
-    {0x7FB2, 8, {0xF7, 0x06, 0x6C, 0x23, 0xFF, 0xFF, 0x78, 0x0C}},
-    {0x7621, 11, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x06, 0x33, 0xC0, 0xA3, 0x31, 0x25}},
-    {0x7B42, 12, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x08, 0xF7, 0x06, 0x81, 0x25}},
-    {0x7BB4, 11, {0xF7, 0x06, 0x0D, 0x24, 0xFF, 0xFF, 0x79, 0x03, 0xE9, 0xF3, 0x02}},
-    {0x8CEC, 12, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x5E, 0x08, 0xF7, 0x06, 0x81, 0x25}},
-    {0x8D26, 3, {0xBE, 0x45, 0x24}},
-    {0x7693, 8, {0x07, 0x5E, 0x5F, 0xA1, 0xFF, 0x23, 0x5D, 0xCB}},
-    {0x911F, 4, {0x5E, 0x5F, 0x5D, 0xCB}},
-    {0x7EB2, 4, {0x5E, 0x5F, 0x5D, 0xCB}},
-    {0x7EB6, 10, {0xBE, 0x45, 0x24, 0xBB, 0x00, 0x00, 0x8B, 0x0E, 0x79, 0x23}},
-    {0x7B62, 4, {0x8E, 0x06, 0x79, 0x25}},
-    {0x8D38, 4, {0x8E, 0x06, 0x79, 0x25}},
-    {0x7AF2, 11, {0xA3, 0x3A, 0x23, 0x40, 0xA3, 0x38, 0x23, 0x33, 0xD2, 0x03, 0x06}},
+/* code to recognise; ops: bit i = a word with an address in the data segment
+ * starts at byte i */
+typedef struct { uint16_t off; uint8_t len; uint16_t ops; uint8_t b[12]; } Sig;
+static int sig_ok(const uint8_t *code, const Sig *s, int shift) {
+    uint8_t b[12];
+    memcpy(b, s->b, sizeof b);
+    for (int i = 0; i + 1 < s->len; i++)
+        if (s->ops >> i & 1) { int v = (b[i] | b[i + 1] << 8) - shift; b[i] = (uint8_t)v; b[i + 1] = (uint8_t)(v >> 8); }
+    return !memcmp(code + s->off, b, s->len);
+}
+static const Sig sigs[] = {
+    {0x6667, 10, 0x84, {0xC7, 0x06, 0xD8, 0x22, 0xB4, 0x00, 0xA1, 0xBA, 0x22, 0xE8}},
+    {0x669B, 9, 0x84, {0xC7, 0x06, 0xD8, 0x22, 0xB4, 0x00, 0xA1, 0xBE, 0x22}},
+    {0x663C, 3, 0x0, {0xE8, 0x28, 0x00}},
+    {0x8A88, 3, 0x0, {0xE8, 0xDC, 0xDB}},
+    {0x8C68, 3, 0x0, {0xE8, 0xFC, 0xD9}},
+    {0x7FB2, 8, 0x4, {0xF7, 0x06, 0x6C, 0x23, 0xFF, 0xFF, 0x78, 0x0C}},
+    {0x7621, 11, 0x200, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x06, 0x33, 0xC0, 0xA3, 0x31, 0x25}},
+    {0x7B42, 12, 0x400, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x08, 0xF7, 0x06, 0x81, 0x25}},
+    {0x7BB4, 11, 0x4, {0xF7, 0x06, 0x0D, 0x24, 0xFF, 0xFF, 0x79, 0x03, 0xE9, 0xF3, 0x02}},
+    {0x8CEC, 12, 0x400, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x5E, 0x08, 0xF7, 0x06, 0x81, 0x25}},
+    {0x8D26, 3, 0x2, {0xBE, 0x45, 0x24}},
+    {0x7693, 8, 0x10, {0x07, 0x5E, 0x5F, 0xA1, 0xFF, 0x23, 0x5D, 0xCB}},
+    {0x911F, 4, 0x0, {0x5E, 0x5F, 0x5D, 0xCB}},
+    {0x7EB2, 4, 0x0, {0x5E, 0x5F, 0x5D, 0xCB}},
+    {0x7EB6, 10, 0x102, {0xBE, 0x45, 0x24, 0xBB, 0x00, 0x00, 0x8B, 0x0E, 0x79, 0x23}},
+    {0x7B62, 4, 0x4, {0x8E, 0x06, 0x79, 0x25}},
+    {0x8D38, 4, 0x4, {0x8E, 0x06, 0x79, 0x25}},
+    {0x7AF2, 11, 0x22, {0xA3, 0x3A, 0x23, 0x40, 0xA3, 0x38, 0x23, 0x33, 0xD2, 0x03, 0x06}},
 };
 static const uint16_t bps[] = {0x02F1, 0x9230, 0x03CD, 0x03FD, 0xA0C4, 0xA234, 0xA28F, 0x7EB6, 0x663F, 0x8A8B, 0x8C6B, 0x7FB2, 0x7621, 0x7B42, 0x7BBF, 0x8CEC, 0x8D26, 0x769A, 0x9122, 0x7EB5, 0x7B09};
 
 Hires *hires_create(void) {
     Hires *h = calloc(1, sizeof *h);
     if (!h) return NULL;
+    h->rel = &releases[0];
     h->ready = h->pend = -1;
     h->line_item = -1;
     h->lox = LINE_OX; h->loy = LINE_OY;
@@ -268,55 +296,58 @@ int hires_scan(Hires *h, Machine *m, int in_3d) {
     if (h->found > 0) {
         /* still there? (the overlay manager may move code) */
         uint32_t base = (uint32_t)h->cs << 4;
-        if (!memcmp(m->mem + base + sigs[0].off, sigs[0].b, sigs[0].len)) return 1;
+        if (sig_ok(m->mem + base, &sigs[0], h->rel->shift)) return 1;
         h->found = 0; m->cpu.bp_cs = 0;
     }
     if (h->found < 0) return 0;
     for (uint32_t a = 0x6667; a < 0x9F000; a += 16) {
-        if (m->mem[a] != 0xC7 || memcmp(m->mem + a, sigs[0].b, sigs[0].len)) continue;
+        if (m->mem[a] != 0xC7) continue;
         uint32_t base = a - 0x6667;
-        int ok = 1;
-        for (size_t i = 1; i < sizeof sigs / sizeof sigs[0] && ok; i++)
-            if (memcmp(m->mem + base + sigs[i].off, sigs[i].b, sigs[i].len)) ok = 0;
+        int ok = 0;
+        for (int r = 0; r < 2 && !ok; r++) {
+            ok = 1;
+            for (size_t i = 0; i < sizeof sigs / sizeof sigs[0] && ok; i++) ok = sig_ok(m->mem + base, &sigs[i], releases[r].shift);
+            if (ok) h->rel = &releases[r];
+        }
         if (!ok) continue;
         h->cs = (uint16_t)(base >> 4);
         h->found = 1;
         {   /* the camera routine and the matrix (ground dots only) */
-            static const struct { uint16_t off; uint8_t len; uint8_t b[8]; } ds[] = {
-                {0x6B9B, 8, {0x2B, 0x1E, 0x76, 0x22, 0x1B, 0x06, 0x78, 0x22}},
-                {0x6551, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x56, 0x22}},
-                {0x65B0, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x4E, 0x22}},
-                {0x65E8, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x58, 0x22}},
-                {0x66DA, 6, {0x8B, 0xC3, 0xF7, 0x26, 0x70, 0x22}},
+            static const Sig ds[] = {
+                {0x6B9B, 8, 0x44, {0x2B, 0x1E, 0x76, 0x22, 0x1B, 0x06, 0x78, 0x22}},
+                {0x6551, 6, 0x10, {0x8B, 0xC3, 0xF7, 0x26, 0x56, 0x22}},
+                {0x65B0, 6, 0x10, {0x8B, 0xC3, 0xF7, 0x26, 0x4E, 0x22}},
+                {0x65E8, 6, 0x10, {0x8B, 0xC3, 0xF7, 0x26, 0x58, 0x22}},
+                {0x66DA, 6, 0x10, {0x8B, 0xC3, 0xF7, 0x26, 0x70, 0x22}},
             };
             h->dots_ok = 1;
             for (size_t i = 0; i < sizeof ds / sizeof ds[0]; i++)
-                if (memcmp(m->mem + base + ds[i].off, ds[i].b, ds[i].len)) h->dots_ok = 0;
+                if (!sig_ok(m->mem + base, &ds[i], h->rel->shift)) h->dots_ok = 0;
         }
         {   /* the object and sky routines (owner tracking) */
-            static const struct { uint16_t off; uint8_t len; uint8_t b[8]; } os[] = {
-                {0x03CD, 8, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x06}},
-                {0x03FD, 5, {0xCB, 0x26, 0x8A, 0x05, 0xF7}},
-                {0xA0C4, 8, {0x55, 0x8B, 0xEC, 0x56, 0x57, 0x2E, 0x8C, 0x1E}},
-                {0xA234, 4, {0xCB, 0x2E, 0x8B, 0x1E}},
-                {0xA28F, 4, {0xCB, 0x8E, 0x06, 0x79}},
+            static const Sig os[] = {
+                {0x03CD, 8, 0x0, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x06}},
+                {0x03FD, 5, 0x0, {0xCB, 0x26, 0x8A, 0x05, 0xF7}},
+                {0xA0C4, 8, 0x0, {0x55, 0x8B, 0xEC, 0x56, 0x57, 0x2E, 0x8C, 0x1E}},
+                {0xA234, 4, 0x0, {0xCB, 0x2E, 0x8B, 0x1E}},
+                {0xA28F, 3, 0x0, {0xCB, 0x8E, 0x06}},
             };
             h->wo_ok = 1;
             for (size_t i = 0; i < sizeof os / sizeof os[0]; i++)
-                if (memcmp(m->mem + base + os[i].off, os[i].b, os[i].len)) h->wo_ok = 0;
+                if (!sig_ok(m->mem + base, &os[i], h->rel->shift)) h->wo_ok = 0;
         }
         {   /* what is read around the object routine (see sprite) */
-            static const struct { uint16_t off; uint8_t len; uint8_t b[12]; } ps[] = {
-                {0x02F1, 8, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x08}},
-                {0x9230, 9, {0x55, 0x8B, 0xEC, 0x8B, 0x46, 0x06, 0x8B, 0x4E, 0x08}},
-                {0x46F0, 9, {0x55, 0x8B, 0xEC, 0x8B, 0x46, 0x06, 0xA3, 0xA6, 0x11}},
-                {0x4736, 8, {0xD1, 0xE1, 0xD1, 0xE1, 0x89, 0x0E, 0xEA, 0x22}},
-                {0x03DE, 6, {0x8B, 0x46, 0x0A, 0xA3, 0x9E, 0x0F}},
-                {0x038A, 4, {0x89, 0x84, 0xD9, 0x0D}},
+            static const Sig ps[] = {
+                {0x02F1, 8, 0x0, {0x55, 0x8B, 0xEC, 0x57, 0x56, 0x8B, 0x46, 0x08}},
+                {0x9230, 9, 0x0, {0x55, 0x8B, 0xEC, 0x8B, 0x46, 0x06, 0x8B, 0x4E, 0x08}},
+                {0x46F0, 9, 0x80, {0x55, 0x8B, 0xEC, 0x8B, 0x46, 0x06, 0xA3, 0xA6, 0x11}},
+                {0x4736, 8, 0x40, {0xD1, 0xE1, 0xD1, 0xE1, 0x89, 0x0E, 0xEA, 0x22}},
+                {0x03DE, 6, 0x10, {0x8B, 0x46, 0x0A, 0xA3, 0x9E, 0x0F}},
+                {0x038A, 4, 0x4, {0x89, 0x84, 0xD9, 0x0D}},
             };
             h->spr_ok = h->wo_ok;
             for (size_t i = 0; i < sizeof ps / sizeof ps[0]; i++)
-                if (memcmp(m->mem + base + ps[i].off, ps[i].b, ps[i].len)) h->spr_ok = 0;
+                if (!sig_ok(m->mem + base, &ps[i], h->rel->shift)) h->spr_ok = 0;
             if (h->spr_ok && !h->sprites) h->sprites = sprites_create();
             if (!h->sprites) h->spr_ok = 0;
         }
@@ -341,6 +372,9 @@ void hires_detach(Hires *h, Machine *m) {
 static inline uint16_t rw(const uint8_t *mem, uint32_t a) { return (uint16_t)(mem[a] | mem[a + 1] << 8); }
 static inline int32_t rd32(const uint8_t *mem, uint32_t a) { return (int32_t)(rw(mem, a) | (uint32_t)rw(mem, a + 2) << 16); }
 static inline void ww(uint8_t *mem, uint32_t a, uint16_t v) { mem[a] = (uint8_t)v; mem[a + 1] = (uint8_t)(v >> 8); }
+
+/* see Vars */
+static uint32_t data_seg(const Hires *h) { return h->ds ? ((uint32_t)h->ds << 4) - h->rel->shift : 0; }
 
 static uint32_t hkey(int32_t x, int32_t y) { return ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u) & (HASH_SIZE - 1); }
 
@@ -415,7 +449,7 @@ static HVert tagged_vert(Hires *h, const uint8_t *mem, uint32_t ds, uint16_t off
  * restored afterwards, so the game does not notice. */
 static void rerun_projection(Hires *h, Machine *m, CPU *c) {
     uint8_t *mem = m->mem;
-    uint32_t ds = (uint32_t)c->s[DS] << 4, cs = (uint32_t)c->s[CS] << 4, ss = (uint32_t)c->s[SS] << 4;
+    uint32_t ds = ((uint32_t)c->s[DS] << 4) - h->rel->shift, cs = (uint32_t)c->s[CS] << 4, ss = (uint32_t)c->s[SS] << 4;
     uint16_t ip = c->ip;
     int32_t x1 = rd32(mem, ds + 0x22DE), y1 = rd32(mem, ds + 0x22E2);
     const int N = SB_N;
@@ -889,12 +923,12 @@ static void sprite(Hires *h, Machine *m, CPU *c, HFrame *f, uint32_t ds, uint32_
         uint16_t idx = LOC(0x14), small, large;
         if (c->r[SI] == 1 && (LOC(4) & 0xFF) == 8) {
             uint16_t k = (uint16_t)((LOC(0x34) & 0xFF) * 2);
-            small = rw(mem, ds + (uint16_t)(0xABA6 + k)); large = rw(mem, ds + (uint16_t)(0xAAC0 + k));
+            small = rw(mem, ds + (uint16_t)(h->rel->psmall + k)); large = rw(mem, ds + (uint16_t)(h->rel->plarge + k));
         } else {
             uint16_t k = (uint16_t)(c->r[DI] * 2);
-            small = rw(mem, ds + (uint16_t)(0xAA06 + k)); large = rw(mem, ds + (uint16_t)(0xA8FE + k));
+            small = rw(mem, ds + (uint16_t)(h->rel->small + k)); large = rw(mem, ds + (uint16_t)(h->rel->large + k));
         }
-        uint32_t tab = ((uint32_t)rw(mem, ds + 0x99F4) << 4) + rw(mem, ds + 0x99F2), pg = ((uint32_t)rw(mem, ds + 0x9BBA) << 4) + rw(mem, ds + 0x9BB8);
+        uint32_t tab = ((uint32_t)rw(mem, ds + h->rel->tab + 2u) << 4) + rw(mem, ds + h->rel->tab), pg = ((uint32_t)rw(mem, ds + h->rel->page + 2u) << 4) + rw(mem, ds + h->rel->page);
         /* close by the game takes the large set itself (idx >= large): then the
          * picture at hand is the one, and the same step again would end in the
          * next file, with a parachute for a cloud of flak */
@@ -964,7 +998,7 @@ static void read_camera(HFrame *f, const uint8_t *mem, uint32_t ds) {
 void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     HFrame *f = &h->fr[h->cur];
     uint8_t *mem = m->mem;
-    uint32_t ds = (uint32_t)c->s[DS] << 4, ss = (uint32_t)c->s[SS] << 4;
+    uint32_t ds = ((uint32_t)c->s[DS] << 4) - h->rel->shift, ss = (uint32_t)c->s[SS] << 4;
     uint16_t sp = c->r[SP];
     h->ds = c->s[DS];
     m->cpu.sh_lo = ds; m->cpu.sh_len = 0x10000;
@@ -1067,7 +1101,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     case 0x7B42: {
         h->pending_poly = -1;
         h->line_item = -1;
-        uint16_t list = rw(mem, ss + (uint16_t)(sp + 4)), a2 = rw(mem, ss + (uint16_t)(sp + 8));
+        uint16_t list = (uint16_t)(rw(mem, ss + (uint16_t)(sp + 4)) + h->rel->shift), a2 = rw(mem, ss + (uint16_t)(sp + 8));
         int n = a2 >> 4;
         if ((a2 & 15) == 15 || n < 3 || n > 32 || f->nv + n > MAX_VERTS) break;
         HItem *it = new_item(f, IT_POLY);
@@ -1215,7 +1249,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
     HFrame *f = &h->fr[h->cur];
     uint32_t ss = (uint32_t)c->s[SS] << 4;
     uint16_t seg = rw(m->mem, ss + (uint16_t)(c->r[SP] + 6));
-    uint32_t ds = (uint32_t)h->ds << 4;
+    uint32_t ds = data_seg(h);
     if (seg != h->bufseg[0]) { h->bufseg[1] = h->bufseg[0]; h->bufseg[0] = seg; }
     int vh = h->ds ? (int16_t)rw(m->mem, ds + 0x2591) : 0;
     int bot = h->ds ? (int16_t)rw(m->mem, ds + 0x2593) : 0;
@@ -1299,7 +1333,7 @@ void hires_present_done(Hires *h, Machine *m, CPU *c) {
 }
 
 void hires_debug(Hires *h, Machine *m, FILE *out) {
-    fprintf(out, "hires: found=%d cs=%04X ds=%04X ready=%d", h->found, h->cs, h->ds, h->ready);
+    fprintf(out, "hires: found=%d release=%d dots=%d owner=%d sprites=%d cs=%04X ds=%04X ready=%d", h->found, (int)(h->rel - releases), h->dots_ok, h->wo_ok, h->spr_ok, h->cs, h->ds, h->ready);
     if (h->ready >= 0) {
         const HFrame *f = &h->fr[h->ready];
         int same = 0;
@@ -1307,7 +1341,7 @@ void hires_debug(Hires *h, Machine *m, FILE *out) {
         fprintf(out, " vw=%d vh=%d at %d,%d bot=%.1f edges=%d items=%d age=%.0fms same=%.0f%%", f->vw, f->vh, f->sx, f->sy, f->bot, f->ne, f->ni,
                 (m->time_us - f->time_us) / 1000, f->vh && f->vw ? 100.0 * same / (f->vw * f->vh) : 0);
     }
-    uint32_t ds = (uint32_t)h->ds << 4;
+    uint32_t ds = data_seg(h);
     if (h->ds) fprintf(out, " [2591]=%d [2593]=%d [2583]=%d [2587]=%d [2595]=%d", (int16_t)rw(m->mem, ds + 0x2591), (int16_t)rw(m->mem, ds + 0x2593),
                        (int16_t)rw(m->mem, ds + 0x2583), (int16_t)rw(m->mem, ds + 0x2587), (int16_t)rw(m->mem, ds + 0x2595));
     fprintf(out, "\n");
@@ -2530,7 +2564,7 @@ screen:;
             if ((i >= 140 && i < 156) || (i >= 124 && i < 132)) water[i] = 1;
         }
     }
-    int light = f->cam_ok && h->dots_ok && h->ds && light_begin(m, (uint32_t)h->ds << 4);
+    int light = f->cam_ok && h->dots_ok && h->ds && light_begin(m, m->mem[data_seg(h) + h->rel->hour], m->mem[data_seg(h) + h->rel->minute], m->mem[data_seg(h) + h->rel->second]);
     static float lg[2][321], lz[2][321]; static int lgi[8][321], lzi[8][321]; const uint32_t *ltab[256] = {0}; uint32_t cock[256];
     if (light) { for (int i = 0; i < 256; i++) cock[i] = i >= L_SKY0 && i <= L_LAND1 ? *light_table(m, i) : light_cockpit(pal[i & mask]);   /* sky and ground in the gunsight's glass too */ light_row(f, W, 0, lg[1], lz[1]); }
     for (int Y = 0; Y < 200; Y++) {
