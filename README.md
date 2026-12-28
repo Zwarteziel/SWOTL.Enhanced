@@ -1,5 +1,4 @@
-<img width="1280" height="960" alt="swotl" src="https://github.com/user-attachments/assets/41dafa91-bdc9-4138-a66c-8106430dd91e" />
-
+<img width="1280" height="960" alt="swotl" src="https://github.com/user-attachments/assets/c23bdd84-f4ff-4766-a0e8-b08297f8f164" />
 
 # SWOTL Enhanced
 
@@ -21,11 +20,11 @@ _Graphics_
 
 - **High res mode** An experimental high-res mode renders the ground, roads, buildings and aircraft at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
 
-- **Detailed aircraft** The game is allocated 560K of expanded memory (EMS), enabling it to load a detailed set of aircraft sprites keep cockpit views. In high res mode the aircraft, smoke and explosions are also drawn at the high resolution, with smooth edges and smooth movement. 
+- **Detailed aircraft** In high res mode the aircraft, smoke and explosions are also drawn at the high resolution, with smooth edges and smooth movement. 
 
-- **Time of day** An addition that is not in the original: the light follows the clock of the mission, with dawn, day, dusk and night, a glow around the game's own sun and haze towards the horizon. It only changes what you see, and only in the high-resolution view. Off by default (Ctrl+T or `time_of_day=1`).
+- **Time of day** Light follows the clock of the mission, with dawn, day, dusk and night. There's also a glow around sun and a haze towards the horizon. Only in the high-resolution view. Off by default (Ctrl+T or `time_of_day=1`).
 
-- **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file;
+- **Ground dots** Small dark dots on the ground grow and rush past as you get lower, to help judge your height when flying low. Only in the high-resolution view Off by default (Ctrl+D or `ground_dots=1`)
 
 - **CRT shader** By default the picture looks like a 1990s VGA monitor, with the CRT shaders and colour emulation of DOSBox Staging 0.83
 
