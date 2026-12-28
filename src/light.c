@@ -5,14 +5,15 @@
  * draws a sun that moves from east to west: angle 1456 + 29855 * (minutes
  * since six) / 900 of 65536 (8 degrees at six, overhead at half past one, 172
  * degrees at nine), east = cos, up = sin. The light here goes with that sun.
- * Around noon the colours are exactly the game's own. Only what is seen
- * changes. */
+ * From 10 to 17 hours it is plain day: the game's colours a little softer, and
+ * the ground fading into the colour of the sky at the horizon. Only what is
+ * seen changes; off (time_of_day=0) the picture is the game's own. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "light.h"
 
-int light_mode = 1;
+int light_mode;
 
 typedef struct {
     float at;                                    /* hours */
@@ -21,7 +22,7 @@ typedef struct {
     float hor[3], glow[3], land[3], thing[3];
     float sat, haze, cockpit, strength;
 } Key;
-#define DAY(h) {.at = h, .day = 1, .land = {1, 1, 1}, .thing = {1, 1, 1}, .hor = {.78f, .97f, .97f}, .glow = {1, 1, .95f}, .sat = 1, .cockpit = 1}
+#define DAY(h) {.at = h, .day = 1, .land = {1, 1, 1}, .thing = {1, 1, 1}, .hor = {.78f, .97f, .97f}, .glow = {1, 1, .95f}, .sat = .88f, .haze = .65f, .cockpit = 1}
 #define NIGHT(h) {h, 0, {{.13f, .17f, .27f}, {.09f, .13f, .23f}, {.06f, .09f, .18f}, {.04f, .06f, .14f}}, \
     {.12f, .16f, .25f}, {.16f, .19f, .28f}, {.26f, .32f, .48f}, {.34f, .39f, .52f}, .50f, .55f, .50f, .3f}
 static const Key keys[] = {
@@ -61,38 +62,60 @@ static uint32_t pack(const float *o) {
     return q;
 }
 
+/* a band of the sky by day: the game's colour, made softer */
+static float day_band(uint32_t c, int b, float p, int i) {
+    static const float soft[4][3] = {{.80f, .93f, .97f}, {.66f, .87f, .97f}, {.48f, .77f, .95f}, {.34f, .66f, .92f}};
+    return mix(ch(c, i), mix(soft[b][i], soft[b + 1][i], p), .6f);
+}
+
 int light_begin(const Machine *m, uint32_t ds) {
     if (!light_mode) return 0;
     int hh = m->mem[ds + 0x639E], mm = m->mem[ds + 0x6461], ss = m->mem[ds + 0x66A0];
     if (hh > 23 || mm > 59 || ss > 59) return 0;
     int now = (hh * 60 + mm) * 6 + ss / 10;                  /* steps of ten seconds */
     if (now != minute) {
-        minute = now; serial++;
+        Key was = K; const Key *wa = ka;
+        minute = now;
         float h = (float)now / 360;
         int i = 0; while (i < NK - 2 && keys[i + 1].at <= h) i++;
         ka = &keys[i]; kb = &keys[i + 1]; kt = (h - ka->at) / (kb->at - ka->at);
         kt = kt * kt * (3 - 2 * kt);
         const float *a = (const float *)ka, *b = (const float *)kb; float *o = (float *)&K;
         for (size_t j = 0; j < sizeof K / sizeof(float); j++) o[j] = mix(a[j], b[j], kt);
+        if (!wa || wa != ka || memcmp(&was, &K, sizeof K)) serial++;   /* else day or night goes on: the same colours */
         double an = (1456 + 29855 * (h * 60 - 360) / 900) * 2 * 3.14159265358979 / 65536;
         sun_up = h >= 6 && h < 21;
         if (h < 6 && h > 2) an = .02; else if (!sun_up) an = 3.12;
         sun[0] = (float)cos(an); sun[1] = 0; sun[2] = (float)sin(an);
     }
-    return ka->day != 1 || kb->day != 1;
+    return 1;
 }
 
+/* 1 - exp(-e) for e = 0 .. 8 and s^60 for s = .9 .. 1, from tables: this
+ * runs for every pixel of the game's picture */
+static float fade[513], halo[257];
+static void tables(void) {
+    for (int i = 0; i < 513; i++) fade[i] = (float)(1 - exp(-i / 64.));
+    for (int i = 0; i < 257; i++) halo[i] = (float)(pow(.9 + i / 2560., 60) * .6);
+}
+static float look(const float *t, int n, float v) { int i = (int)v; if (i >= n) return t[n]; return t[i] + (t[i + 1] - t[i]) * (v - (float)i); }
+
 void light_ray(const double *d, double height, float *glow, float *haze) {
-    double l = 1 / sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    double x = d[0] * l, z = d[2] * l, c = sun[0] > 0 ? x : -x;
+    if (!fade[1]) tables();
+    float x = (float)d[0], y = (float)d[1], z = (float)d[2], l = 1 / sqrtf(x * x + y * y + z * z);
+    x *= l; z *= l;
+    float c = sun[0] > 0 ? x : -x;
     c = c > 0 ? c * c : 0;                                    /* the side of the sun along the horizon */
-    double s = x * sun[0] + z * sun[2];                       /* and round the sun itself */
-    s = sun_up && s > 0 ? pow(s, 60) * .6 : 0;
-    double g = c * c * c * exp(-fabs(z) * 5);
+    float s = x * sun[0] + z * sun[2];                        /* and round the sun itself */
+    s = sun_up && s > .9f ? look(halo, 256, (s - .9f) * 2560) : 0;
+    float g = c > .2f ? c * c * c * (1 - look(fade, 512, fabsf(z) * 5 * 64)) : 0;
     g = g + s - g * s;
-    *glow = (float)(g * (L_GLOW - 1));
-    double e = z < -1e-6 ? height / (-z * 1.5e6) : 99;        /* the world is in inches: 38 km to 63% */
-    *haze = (float)((e > 12 ? 1 : 1 - exp(-e)) * (L_HAZE - 1));
+    *glow = g * (L_GLOW - 1);
+    /* low above the ground the haze would be a line of a few pixels: it is laid
+     * as from 3000 feet at least, so that the horizon stays soft */
+    float up = sqrtf((float)(height * height) + 36000.f * 36000.f);
+    float e = z < -1e-6f ? up / (-z * 1.5e6f) : 99;   /* the world is in inches: 38 km to 63% */
+    *haze = (e >= 8 ? 1 : look(fade, 512, e * 64)) * (L_HAZE - 1);
 }
 
 static uint32_t shade(uint32_t c, int col, float haze, float glow) {
@@ -100,8 +123,8 @@ static uint32_t shade(uint32_t c, int col, float haze, float glow) {
     if (col >= L_SKY0 && col <= L_SKY1) {
         float p = (float)(col - L_SKY0) / (L_SKY1 - L_SKY0) * 3; int b = p >= 3 ? 2 : (int)p; p -= (float)b;
         for (int i = 0; i < 3; i++) {
-            float a1 = ka->day == 1 ? ch(c, i) : mix(ka->sky[b][i], ka->sky[b + 1][i], p);
-            float b1 = kb->day == 1 ? ch(c, i) : mix(kb->sky[b][i], kb->sky[b + 1][i], p);
+            float a1 = ka->day == 1 ? day_band(c, b, p, i) : mix(ka->sky[b][i], ka->sky[b + 1][i], p);
+            float b1 = kb->day == 1 ? day_band(c, b, p, i) : mix(kb->sky[b][i], kb->sky[b + 1][i], p);
             o[i] = mix(a1, b1, kt); o[i] = mix(o[i], K.glow[i], glow);
         }
         return pack(o);

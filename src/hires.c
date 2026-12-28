@@ -2501,12 +2501,16 @@ screen:;
         }
     }
     int light = f->cam_ok && h->dots_ok && h->ds && light_begin(m, (uint32_t)h->ds << 4);
-    static float lg[2][321], lz[2][321]; const uint32_t *ltab[256] = {0}; uint32_t cock[256];
+    static float lg[2][321], lz[2][321]; static int lgi[8][321], lzi[8][321]; const uint32_t *ltab[256] = {0}; uint32_t cock[256];
     if (light) { for (int i = 0; i < 256; i++) cock[i] = i >= L_SKY0 && i <= L_LAND1 ? *light_table(m, i) : light_cockpit(pal[i & mask]);   /* sky and ground in the gunsight's glass too */ light_row(f, W, 0, lg[1], lz[1]); }
     for (int Y = 0; Y < 200; Y++) {
         if (light && Y >= sy && Y < sy + vh) {
             memcpy(lg[0], lg[1], sizeof lg[0]); memcpy(lz[0], lz[1], sizeof lz[0]);
             light_row(f, W, Y - sy + 1, lg[1], lz[1]);
+            for (int yy = 0; yy < n; yy++) for (int x = 0; x <= W; x++) {
+                float fy = (yy + .5f) / n * 65536;
+                lgi[yy][x] = (int)(lg[0][x] * 65536 + (lg[1][x] - lg[0][x]) * fy); lzi[yy][x] = (int)(lz[0][x] * 65536 + (lz[1][x] - lz[0][x]) * fy);
+            }
         }
         for (int X = 0; X < 320; X++) {
             uint8_t v = vram[Y * 320 + X];
@@ -2522,15 +2526,14 @@ screen:;
                     uint32_t *oo = o + (size_t)yy * OW;
                     if (light) {
                         const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
-                        float fy = (yy + .5f) / n;
-                        float g0 = lg[0][x] + (lg[1][x] - lg[0][x]) * fy, g1 = lg[0][x + 1] + (lg[1][x + 1] - lg[0][x + 1]) * fy;
-                        float z0 = lz[0][x] + (lz[1][x] - lz[0][x]) * fy, z1 = lz[0][x + 1] + (lz[1][x + 1] - lz[0][x + 1]) * fy;
-                        for (int xx = 0; xx < n; xx++) {
-                            float fx = (xx + .5f) / n; int c = hi[xx];
+                        const int *g = &lgi[yy][x], *z = &lzi[yy][x];   /* 16.16 along this row */
+                        int gs = (g[1] - g[0]) / n, zs = (z[1] - z[0]) / n, gv = g[0] + gs / 2 + 0x8000, zv = z[0] + zs / 2 + 0x8000;
+                        for (int xx = 0; xx < n; xx++, gv += gs, zv += zs) {
+                            int c = hi[xx];
                             /* aircraft and smoke stand in the air, not on the ground behind them */
-                            float z = hs[xx] == SRC_SPRITE || (hs[xx] == SRC_KEPT && (c < L_LAND0 || c > L_LAND1)) ? 0 : z0 + (z1 - z0) * fx;
+                            int hz = hs[xx] == SRC_SPRITE || (hs[xx] == SRC_KEPT && (c < L_LAND0 || c > L_LAND1)) ? 0 : zv >> 16;
                             if (!ltab[c]) ltab[c] = light_table(m, c);
-                            oo[xx] = ltab[c][(int)(z + .5f) * L_GLOW + (int)(g0 + (g1 - g0) * fx + .5f)];
+                            oo[xx] = ltab[c][hz * L_GLOW + (gv >> 16)];
                         }
                     } else
                     for (int xx = 0; xx < n; xx++) oo[xx] = pal[hi[xx] & mask];

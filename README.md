@@ -3,7 +3,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.32
+Version 0.2.33
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -22,6 +22,8 @@ _Graphics_
 - **High res mode** An experimental high-res mode renders the ground, roads, buildings and aircraft at up to 1280x800 instead of 320x200. Off by default (Ctrl+F4 or `hires=4`).
 
 - **Detailed aircraft** The game is allocated 560K of expanded memory (EMS), enabling it to load a detailed set of aircraft sprites keep cockpit views. In high res mode the aircraft, smoke and explosions are also drawn at the high resolution, with smooth edges and smooth movement. 
+
+- **Time of day** An addition that is not in the original: the light follows the clock of the mission, with dawn, day, dusk and night, a glow around the game's own sun and haze towards the horizon. It only changes what you see, and only in the high-resolution view. Off by default (Ctrl+T or `time_of_day=1`).
 
 - **Ground dots** An addition that is not in the original: small dark points fixed on the ground, which grow and rush past as you get lower, to judge your height when flying low. They only appear on the ground and (optional) the sea, not on buildings/fields. The dots are only visible when the high-resolution view is used. The dots can be activated by pressing Ctrl+D or setting `ground_dots=1` in the ini file;
 
@@ -69,6 +71,7 @@ comments in the file are not carried over.
 | Ctrl+R | Frame pacing on/off: evenly shown (48 on 144 Hz) or always 60 frames per second (saved in the ini file) |
 | Ctrl+F6 | CRT shader on/off (saved in the ini file) |
 | Ctrl+D | Ground dots on/off (saved; they show in the high-resolution 3D view) |
+| Ctrl+T | Time of day on/off: the light follows the mission clock (saved; it shows in the high-resolution 3D view) |
 | Ctrl+F4 | High-resolution 3D view on/off (experimental, saved in the ini file) |
 | Diagnostic keys |
 | Ctrl+F3 | Source view of the high-resolution 3D view on/off (diagnostic; see below) |
@@ -299,6 +302,11 @@ Limits of this first version:
   high-resolution view. `2` (default): drawn at the high resolution, with
   smooth edges. `1`: the same with the original square pixels. `0`: as the
   game draws them.
+- `time_of_day`: `0` (default) or `1`. With `1` the light in the high-resolution
+  view follows the clock of the mission. The game's sun rises at 6:00 and sets
+  at 21:00; from 10:00 to 17:00 it is plain day. The missions that come with
+  the game start between 8:00 and 17:00; for dawn and dusk set the time in the
+  Mission Builder. Ctrl+T switches it.
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
   when a gamepad or joystick is connected or `keyboard_flight=stick`. With `off`, the arrow
   keys always work as classic keys.
@@ -331,8 +339,8 @@ The Windows build is cross-compiled on Linux with mingw-w64 and a static SDL3
 3.2 (see `build.sh`). The emulation layer is in `core/` (a git subtree of
 [ZWZ.DOS.Enhanced.Core](https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core), the core shared by the Enhanced projects).
 SWOTL's own parts are `src/game.c` (the game profile: command line, settings,
-the game's frame routine and throttle) and `src/hires.c` (the high-resolution
-3D view). `core/tools/headless.c` runs the game without a window from a script
+the game's frame routine and throttle), `src/hires.c` (the high-resolution
+3D view) and `src/light.c` (the time of day). `core/tools/headless.c` runs the game without a window from a script
 with key presses, mouse clicks and screenshots, for tests; the environment
 variable `LWAC_CLOCK` (seconds since 1970) starts the game's clock at a fixed
 time, so that test runs repeat exactly.
