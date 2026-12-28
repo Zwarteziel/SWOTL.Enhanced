@@ -2039,7 +2039,30 @@ static int dbg_why(const char *why, double a, double b) {
 
 /* ground dots (pc/dots.h): points on the ground, projected as the game
  * projects (6B9B, 6667) */
-typedef struct { const HFrame *f; int n; uint32_t *px; int stride, w, h; const uint8_t *mask; float dark; } DotCtx;
+#define DOT_SOFT 0.42f   /* how much darker than the ground */
+typedef struct { const HFrame *f; int n; uint32_t *px; int stride, w, h; const uint8_t *mask; float dark; int light; } DotCtx;
+/* a dot in the light of the hour (time_of_day=1): weaker, with a soft edge,
+ * and paler in the haze, like the ground it lies on. As visible for its size
+ * as dots_disc: a dot smaller than a pixel is a weaker pixel */
+static void dot_soft(const DotCtx *d, float x, float y, float r, float a) {
+    if (r < 0.9f) { a *= r > 0.45f ? sqrtf(r / 0.9f) : 0.7f; r = 0.9f; }
+    float out = r * 1.25f + 0.5f, in = r * 0.35f;
+    int x0 = (int)floorf(x - out), x1 = (int)ceilf(x + out), y0 = (int)floorf(y - out), y1 = (int)ceilf(y + out);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > d->w - 1) x1 = d->w - 1;
+    if (y1 > d->h - 1) y1 = d->h - 1;
+    for (int yy = y0; yy <= y1; yy++)
+        for (int xx = x0; xx <= x1; xx++) {
+            if (!d->mask[yy * d->w + xx]) continue;
+            float dx = xx + 0.5f - x, dy = yy + 0.5f - y, t = (out - sqrtf(dx * dx + dy * dy)) / (out - in);
+            if (t <= 0) continue;
+            if (t > 1) t = 1;
+            float k = 1 - DOT_SOFT * a * t * t * (3 - 2 * t);
+            uint32_t *p = d->px + (size_t)yy * d->stride + xx, c = *p;
+            *p = (c & 0xFF000000u) | (uint32_t)((c >> 16 & 255) * k + .5f) << 16 | (uint32_t)((c >> 8 & 255) * k + .5f) << 8 | (uint32_t)((c & 255) * k + .5f);
+        }
+}
 static void dot_emit(void *v, double wx, double wy, double r, double alpha) {
     DotCtx *d = v; const HFrame *f = d->f;
     double dx = wx - f->cam[0], dy = wy - f->cam[1], dz = -f->cam[2];
@@ -2052,14 +2075,18 @@ static void dot_emit(void *v, double wx, double wy, double r, double alpha) {
     float hx = (float)(gx * d->n), hy = (float)((f->bot - gy) * d->n);
     float rp = (float)(r * 180.0 / cz * d->n);
     if (hx < -8 || hy < -8 || hx > d->w + 8 || hy > d->h + 8) return;
+    if (d->light) {
+        double ray[3] = {dx, dy, dz};
+        dot_soft(d, hx, hy, rp, (float)alpha * light_clear(ray, f->cam[2] > 0 ? f->cam[2] : 0));
+    } else
     dots_disc(d->px, d->stride, d->w, d->h, d->mask, hx, hy, rp, (float)alpha, d->dark);
 }
-static void draw_dots(const HFrame *f, int n, int grid, int spacing, uint32_t *px, int stride, int w, int h, const uint8_t *mask) {
+static void draw_dots(const HFrame *f, int n, int light, int grid, int spacing, uint32_t *px, int stride, int w, int h, const uint8_t *mask) {
     DotsCfg c;
     dots_defaults(&c, 1.0 / 12);   /* the world is in inches */
     if (spacing > 0) c.spacing = spacing * 12.0;
     if (grid) c.jitter = 0;
-    DotCtx d = {f, n, px, stride, w, h, mask, c.dark};
+    DotCtx d = {f, n, px, stride, w, h, mask, c.dark, light};
     dots_ground(&c, f->cam[0], f->cam[1], f->cam[2], dot_emit, &d);
 }
 
@@ -2571,7 +2598,7 @@ screen:;
             }
         }
     }
-    if (dots) draw_dots(f, n, !m->dots_random, m->dots_spacing, out + (size_t)sy * n * OW + (size_t)sx * n, (int)OW, HW, HH, h->dmask);
+    if (dots) draw_dots(f, n, light, !m->dots_random, m->dots_spacing, out + (size_t)sy * n * OW + (size_t)sx * n, (int)OW, HW, HH, h->dmask);
 #undef SCR
     return 1;
 }

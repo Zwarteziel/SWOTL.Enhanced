@@ -3,7 +3,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.34
+Version 0.2.35
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -306,7 +306,8 @@ Limits of this first version:
   view follows the clock of the mission. The game's sun rises at 6:00 and sets
   at 21:00; from 10:00 to 17:00 it is plain day. The missions that come with
   the game start between 8:00 and 17:00; for dawn and dusk set the time in the
-  Mission Builder. Ctrl+T switches it.
+  Mission Builder. Ctrl+T switches it. The ground dots are then softer and fade
+  into the haze.
 - `joystick`: `auto`, `on` or `off`. With `auto`, the game's joystick is on
   when a gamepad or joystick is connected or `keyboard_flight=stick`. With `off`, the arrow
   keys always work as classic keys.

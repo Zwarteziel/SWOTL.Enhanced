@@ -14,6 +14,7 @@ extern int light_mode;            /* time_of_day= : 1 = the light follows the mi
  * the picture as the game has it */
 int light_begin(const Machine *m, uint32_t ds);
 void light_ray(const double *dir, double height, float *glow, float *haze);  /* world: x east, y north, z up */
+float light_clear(const double *dir, double height);   /* 1 = no haze on the ground in that direction .. 0 */
 const uint32_t *light_table(const Machine *m, int col);                      /* [haze * L_GLOW + glow] */
 uint32_t light_cockpit(uint32_t c);
 #endif

@@ -129,6 +129,13 @@ void light_ray(const double *d, double height, float *glow, float *haze) {
     *haze = (e >= 8 ? 1 : look(fade, 512, e * 64)) * (L_HAZE - 1);
 }
 
+float light_clear(const double *d, double height) {
+    float g, z;
+    light_ray(d, height, &g, &z);
+    z = 1 - z / (L_HAZE - 1) * K.haze;
+    return z * z;
+}
+
 static uint32_t shade(uint32_t c, int col, float haze, float glow) {
     if (level < 1) {   /* from the full colour, then as dark as the game has it */
         float o[3], l = level;
