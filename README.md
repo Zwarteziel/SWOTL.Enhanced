@@ -3,7 +3,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.33
+Version 0.2.34
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the

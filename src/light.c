@@ -52,6 +52,7 @@ static const Key keys[] = {
 static Key K; static const Key *ka, *kb; static float kt;
 static float sun[3]; static int sun_up;
 static int serial, minute = -1;
+static float level = 1, made;                   /* a fade of the game's colours: 0 .. 1 */
 static uint32_t *table[256], of_table[256]; static int built[256];
 
 static float mix(float a, float b, float t) { return a + (b - a) * t; }
@@ -72,6 +73,15 @@ int light_begin(const Machine *m, uint32_t ds) {
     if (!light_mode) return 0;
     int hh = m->mem[ds + 0x639E], mm = m->mem[ds + 0x6461], ss = m->mem[ds + 0x66A0];
     if (hh > 23 || mm > 59 || ss > 59) return 0;
+    /* the game blacks out its colours before another screen comes, with the
+     * flight still in the picture: go with it. Colour 107 is the high sky,
+     * 72,210,246 in flight. Other colours than those of the flight: off */
+    uint32_t top = m->palette_rgba[L_SKY1 & m->dac_mask];
+    float lv = ch(top, 1) * 255 / 210;
+    if (lv > 1.03f || fabsf(ch(top, 0) * 255 - 72 * lv) > 8 || fabsf(ch(top, 2) * 255 - 246 * lv) > 8) return 0;
+    if (lv < .02f) return 0;                                 /* all black: as it is */
+    if (lv > .97f) lv = 1;
+    if (lv != level) { level = lv; minute = -1; }
     int now = (hh * 60 + mm) * 6 + ss / 10;                  /* steps of ten seconds */
     if (now != minute) {
         Key was = K; const Key *wa = ka;
@@ -82,7 +92,8 @@ int light_begin(const Machine *m, uint32_t ds) {
         kt = kt * kt * (3 - 2 * kt);
         const float *a = (const float *)ka, *b = (const float *)kb; float *o = (float *)&K;
         for (size_t j = 0; j < sizeof K / sizeof(float); j++) o[j] = mix(a[j], b[j], kt);
-        if (!wa || wa != ka || memcmp(&was, &K, sizeof K)) serial++;   /* else day or night goes on: the same colours */
+        if (!wa || wa != ka || level != made || memcmp(&was, &K, sizeof K)) serial++;   /* else day or night goes on: the same colours */
+        made = level;
         double an = (1456 + 29855 * (h * 60 - 360) / 900) * 2 * 3.14159265358979 / 65536;
         sun_up = h >= 6 && h < 21;
         if (h < 6 && h > 2) an = .02; else if (!sun_up) an = 3.12;
@@ -119,6 +130,13 @@ void light_ray(const double *d, double height, float *glow, float *haze) {
 }
 
 static uint32_t shade(uint32_t c, int col, float haze, float glow) {
+    if (level < 1) {   /* from the full colour, then as dark as the game has it */
+        float o[3], l = level;
+        for (int i = 0; i < 3; i++) o[i] = ch(c, i) / l;
+        level = 1; c = shade(pack(o), col, haze, glow); level = l;
+        for (int i = 0; i < 3; i++) o[i] = ch(c, i) * l;
+        return pack(o);
+    }
     float o[3]; glow *= K.strength;
     if (col >= L_SKY0 && col <= L_SKY1) {
         float p = (float)(col - L_SKY0) / (L_SKY1 - L_SKY0) * 3; int b = p >= 3 ? 2 : (int)p; p -= (float)b;

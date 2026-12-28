@@ -895,7 +895,10 @@ static void sprite(Hires *h, Machine *m, CPU *c, HFrame *f, uint32_t ds, uint32_
             small = rw(mem, ds + (uint16_t)(0xAA06 + k)); large = rw(mem, ds + (uint16_t)(0xA8FE + k));
         }
         uint32_t tab = ((uint32_t)rw(mem, ds + 0x99F4) << 4) + rw(mem, ds + 0x99F2), pg = ((uint32_t)rw(mem, ds + 0x9BBA) << 4) + rw(mem, ds + 0x9BB8);
-        if (small && large && idx >= small && idx - small < 80 && tab + 4u * 2048 < 0xA0000 && idx < 2048 && large + (idx - small) < 2048 &&
+        /* close by the game takes the large set itself (idx >= large): then the
+         * picture at hand is the one, and the same step again would end in the
+         * next file, with a parachute for a cloud of flak */
+        if (small && large > small && idx >= small && idx < large && idx - small < 80 && tab + 4u * 2048 < 0xA0000 && idx < 2048 && large + (idx - small) < 2048 &&
             rw(mem, tab + 4u * idx) == po && rw(mem, tab + 4u * idx + 2) == pseg) {
             uint32_t li = large + (uint32_t)(idx - small), lo = rw(mem, tab + 4 * li), lseg = rw(mem, tab + 4 * li + 2);
             uint8_t page = mem[pg + li];
