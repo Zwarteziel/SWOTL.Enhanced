@@ -114,28 +114,34 @@ static void scan(Machine *m) {
 
 /* SWOTL keeps the throttle of each engine as a word at DS:6BC0 + plane*8 +
  * engine*2 (the high byte counts in steps of 8 per key press, 0-255), and the
- * player's plane number at DS:BA22. The code that clears the throttles at
- * the start of a flight identifies the code segment; the data segment is the
- * one the game runs with in that code. */
+ * player's plane number at DS:BA22 (in the 1991 release 6B78 and B8D6). The
+ * code that clears the throttles at the start of a flight, at the same place
+ * in both releases, identifies the release and the code segment; the data
+ * segment is the one the game runs with in that code. */
 static int throttle(Machine *m) {
-    static const uint8_t sig[] = {0xC7, 0x87, 0xC0, 0x6B, 0x00, 0x00, 0x8B, 0xDE, 0xD1, 0xE3, 0xD1, 0xE3, 0xC6, 0x81, 0xF8, 0x80, 0x00};
+    static const struct { uint8_t sig[17]; uint16_t thr, plane; } rel[2] = {
+        {{0xC7, 0x87, 0xC0, 0x6B, 0x00, 0x00, 0x8B, 0xDE, 0xD1, 0xE3, 0xD1, 0xE3, 0xC6, 0x81, 0xF8, 0x80, 0x00}, 0x6BC0, 0xBA22},
+        {{0xC7, 0x87, 0x78, 0x6B, 0x00, 0x00, 0x8B, 0xDE, 0xD1, 0xE3, 0xD1, 0xE3, 0xC6, 0x81, 0xB2, 0x80, 0x00}, 0x6B78, 0xB8D6},
+    };
     static uint16_t thr_cs, thr_ds;
+    static int r;
     static double thr_scan_us;
     if (!machine_in_3d(m)) return -1;
-    if (thr_cs && memcmp(m->mem + ((uint32_t)thr_cs << 4) + 0xD95A, sig, sizeof sig)) thr_cs = thr_ds = 0;
+    if (thr_cs && memcmp(m->mem + ((uint32_t)thr_cs << 4) + 0xD95A, rel[r].sig, sizeof rel[r].sig)) thr_cs = thr_ds = 0;
     if (!thr_cs) {
         if (m->time_us - thr_scan_us < 2e6 && thr_scan_us > 0) return -1;
         thr_scan_us = m->time_us;
-        for (uint32_t seg = 0x100; seg < 0x9000; seg++)
-            if (!memcmp(m->mem + ((uint32_t)seg << 4) + 0xD95A, sig, sizeof sig)) { thr_cs = (uint16_t)seg; break; }
+        for (uint32_t seg = 0x100; seg < 0x9000 && !thr_cs; seg++)
+            for (int i = 0; i < 2; i++)
+                if (!memcmp(m->mem + (seg << 4) + 0xD95A, rel[i].sig, sizeof rel[i].sig)) { thr_cs = (uint16_t)seg; r = i; break; }
         if (!thr_cs) return -1;
     }
     if (m->cpu.s[CS] == thr_cs && m->cpu.s[DS] == m->cpu.s[SS]) thr_ds = m->cpu.s[DS]; /* DGROUP */
     if (!thr_ds) return -1;
     uint32_t ds = (uint32_t)thr_ds << 4;
-    unsigned plane = m->mem[ds + 0xBA22] | m->mem[ds + 0xBA23] << 8;
+    unsigned plane = m->mem[ds + rel[r].plane] | m->mem[ds + rel[r].plane + 1] << 8;
     if (plane >= 64) return -1;
-    return m->mem[ds + 0x6BC1 + plane * 8];
+    return m->mem[ds + rel[r].thr + 1 + plane * 8];
 }
 
 /* the high-resolution 3D view (hires.c) on the core's GameView hooks */
