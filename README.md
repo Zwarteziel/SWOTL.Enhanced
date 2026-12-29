@@ -1,4 +1,6 @@
-<img width="1600" height="1200" alt="swotl-p51d-komets" src="https://github.com/user-attachments/assets/1a297e1d-246c-48fd-a9ba-8b5aa44c0a98" />
+<p align="center">
+<img width=80% height=80% alt="swotl-p51d-komets" src="https://github.com/user-attachments/assets/1a297e1d-246c-48fd-a9ba-8b5aa44c0a98" />
+</p>
 
 # SWOTL Enhanced
 
