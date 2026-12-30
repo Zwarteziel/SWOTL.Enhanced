@@ -1282,10 +1282,11 @@ void machine_run(Machine *m, double us) {
     if (m->run_target_us < m->time_us - 50000.0) m->run_target_us = m->time_us - 50000.0;
     m->run_target_us += us;
     double end = m->run_target_us;
+    if (m->show_n) { int k = (int)(us / m->show_step_us + 0.5); m->show_slot += (uint64_t)(k < 1 ? 1 : k); }
     CPU *c = &m->cpu;
     int in3d = m->pace_fps > 0 && machine_in_3d(m);
     m->ips_run = m->phase_ips > 0 ? m->phase_ips : m->ips * (in3d ? m->pace_boost : 1.0);
-    if (!in3d) m->pace_stall = 0;
+    if (!in3d) m->pace_stall = m->show_wait = 0;
     while (m->time_us < end && !m->exited) {
         service_startup_keys(m);
         service_events(m);
@@ -1340,6 +1341,7 @@ void machine_run(Machine *m, double us) {
 uint64_t machine_frames(Machine *m) { return GAME.frame_by_retrace ? m->retrace_count : m->cpu.watch_hits; }
 
 static void pace_hold(Machine *m, CPU *c);
+static void show_hold(Machine *m, CPU *c);
 
 /* an indirect call (FF /2 near, FF /3 far) that ends just before a */
 static int call_ind(const uint8_t *mem, uint32_t a, int reg) {
@@ -1376,18 +1378,54 @@ static void on_present(void *host, CPU *c) {
     else if (near >= 4 && call_ind(m->mem, near, 2)) c->ret_lin = near;               /* call near [mem] */
     else { if (pace) pace_hold(m, c); return; } /* unknown caller: hold here */
     c->ret_sp = 0xFFFF;
+    if (pace && m->show_n) show_hold(m, c);
 }
 
 static void on_present_done(void *host, CPU *c) {
     Machine *m = host;
     if (m->hires && GAME.view->present_done) GAME.view->present_done(m->hires, m, c);
+    if (m->show_n) {
+        uint64_t g = m->show_slot - m->show_last;
+        if (m->show_last) m->show_gaps[g < 7 ? g : 7]++;
+        m->show_last = m->show_slot;
+    }
     if (m->pace_fps > 0 && machine_in_3d(m)) pace_hold(m, c);
+}
+
+/* time the copy of a frame to the screen may take before the next begins */
+#define SHOW_GUARD_US 1000.0
+
+/* the frame is ready: hold the game before it copies it to the screen until
+ * the refresh at which it is due (machine_set_show_lock) */
+static void show_hold(Machine *m, CPU *c) {
+    uint64_t slot = m->show_slot, due = m->show_last + (uint64_t)m->show_n;
+    if (m->show_ready) { uint64_t g = slot - m->show_ready; m->ready_gaps[g < 7 ? g : 7]++; }
+    m->show_ready = slot;
+    uint64_t first = slot + (uint64_t)m->show_ahead;   /* the first refresh it can be at */
+    if (!m->show_last || due < first) due = first;     /* late: the later frames follow it */
+    int early = (int)(due - first);
+    if (due == slot) { m->show_early = m->show_count = 0; return; }
+    if (!m->show_count || early < m->show_early) m->show_early = early;
+    if (++m->show_count >= 5 * (int)(m->pace_fps + 0.5)) {   /* always early for five seconds: one refresh back */
+        if (m->show_early >= 1) due--;
+        m->show_count = 0;
+        if (slot >= due) return;
+    }
+    /* the start of that refresh, but in time for the next frame */
+    double now = now_us(m), at = m->run_target_us + (double)(due - slot - 1) * m->show_step_us + 1.0;
+    if (at > m->pace_next_us - SHOW_GUARD_US) at = m->pace_next_us - SHOW_GUARD_US;
+    if (at <= now) return;
+    m->show_t0 = now; m->show_wait = 1;
+    m->pace_until = at;
+    m->pace_stall = 1; m->pace_lin = 0;
+    c->stop = 1;
 }
 
 static void pace_hold(Machine *m, CPU *c) {
     double now = now_us(m), iv = 1e6 / m->pace_fps;
     if (m->pace_free_us > 0 && now > m->pace_free_us && now - m->pace_free_us < 1e6)
-        m->pace_work[m->pace_nwork++ & 63] = now - m->pace_free_us;
+        m->pace_work[m->pace_nwork++ & 63] = now - m->pace_free_us - m->show_held;
+    m->show_held = 0;
     m->pace_free_us = now < m->pace_next_us ? m->pace_next_us : now;
     if (m->pace_ticks > 0) {
         /* frames locked to the timer: each frame exactly pace_ticks timer
@@ -1398,6 +1436,18 @@ static void pace_hold(Machine *m, CPU *c) {
         if (m->pace_next_us < now - iv || m->pace_next_us > now + 2 * iv) {
             double t = m->next_irq0_us - 0.5 * p;
             while (t < now) t += p;
+            if (m->show_n) {
+                /* begin the frames shortly after a refresh, so that a frame can
+                 * use nearly all its time and still be shown at the last one */
+                double best = 1e9, bt = t;
+                for (int k = 0; k < m->pace_ticks; k++) {
+                    double ph = fmod(t + k * p - m->run_target_us, m->show_step_us);
+                    if (ph < 0) ph += m->show_step_us;
+                    if (ph < SHOW_GUARD_US + 200.0) ph += m->show_step_us;
+                    if (ph < best - 1.0) { best = ph; bt = t + k * p; }
+                }
+                t = bt;
+            }
             if (m->pace_next_us > 0) m->pace_late++;
             m->pace_next_us = t;
         }
@@ -1417,7 +1467,11 @@ static void pace_hold(Machine *m, CPU *c) {
 static void pace_wait(Machine *m, double end) {
     CPU *c = &m->cpu;
     if (!m->pace_lin) { m->pace_lin = ((uint32_t)c->s[CS] << 4) + c->ip; m->pace_sp = CPU_W(c, SP); m->pace_waits++; }
-    if (m->time_us >= m->pace_until) { m->pace_stall = 0; return; }
+    if (m->time_us >= m->pace_until) {
+        m->pace_stall = 0;
+        if (m->show_wait) { m->show_wait = 0; m->show_held = m->time_us - m->show_t0; }
+        return;
+    }
     if ((m->pic_irr & (uint8_t)~m->pic_imr) && (c->fl & F_IF)) {
         deliver_irq(m);
         m->slice_t0 = m->time_us; m->slice_ic0 = c->icount; m->in_slice = 1;
@@ -1459,9 +1513,24 @@ void machine_set_tick_lock(Machine *m, double scale, int ticks) {
     m->pace_ticks = ticks;
 }
 
+void machine_set_show_lock(Machine *m, double step_us, int refreshes, int ahead) {
+    m->show_ahead = ahead;
+    if (refreshes == m->show_n && fabs(step_us - m->show_step_us) < 1.0) return;
+    m->show_step_us = step_us;
+    m->show_n = step_us > 0 ? refreshes : 0;
+    m->show_last = m->show_ready = 0; m->show_early = m->show_count = 0;
+    m->pace_next_us = 0;
+}
+
 double machine_timer_hz(Machine *m) {
     uint32_t r = m->pit_reload[0] ? m->pit_reload[0] : 65536;
     return PIT_HZ / r;
+}
+
+void machine_set_speed(Machine *m, double ips) {
+    if (ips <= 0 || ips == m->ips) return;
+    for (int i = 0; i < 64; i++) m->pace_work[i] *= m->ips / ips;
+    m->ips = ips;
 }
 
 double machine_pace_work(Machine *m) {

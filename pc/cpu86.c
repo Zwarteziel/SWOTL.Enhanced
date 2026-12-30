@@ -9,6 +9,18 @@
 #include <string.h>
 
 static uint8_t parity_tab[256];
+static void cond_init(void);
+
+/* a word of memory in one access. As two bytes, a word that was just written
+ * and is read again (a push and a pop, a variable) costs the processor of the
+ * host a stall of a dozen cycles: it cannot pass a read on from two writes. */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline uint16_t ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static inline void st16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
+#else
+static inline uint16_t ld16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static inline void st16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+#endif
 
 /* ---------------------------------------------------------------- memory */
 uint8_t mem_rb(CPU *c, uint32_t a) {
@@ -46,7 +58,7 @@ static inline uint8_t rb(CPU *c, uint16_t s, uint16_t o) {
 }
 static inline uint16_t rw(CPU *c, uint16_t s, uint16_t o) {
     uint32_t a = cpu_lin(c, s, o);
-    if (a < 0x9FFFF && o != 0xFFFF) { c->rd_last = a; return (uint16_t)(c->mem[a] | (c->mem[a + 1] << 8)); }
+    if (a < 0x9FFFF && o != 0xFFFF) { c->rd_last = a; return ld16(c->mem + a); }
     uint16_t v = (uint16_t)(rb(c, s, o) | (rb(c, s, (uint16_t)(o + 1)) << 8));
     c->rd_last = a;
     return v;
@@ -54,12 +66,20 @@ static inline uint16_t rw(CPU *c, uint16_t s, uint16_t o) {
 /* instruction fetch: not a data read */
 static inline uint16_t rw_code(CPU *c, uint16_t s, uint16_t o) {
     uint32_t a = cpu_lin(c, s, o);
-    if (a < 0x9FFFF && o != 0xFFFF) return (uint16_t)(c->mem[a] | (c->mem[a + 1] << 8));
+    if (a < 0x9FFFF && o != 0xFFFF) return ld16(c->mem + a);
     return (uint16_t)(mem_rb(c, cpu_lin(c, s, o)) | (mem_rb(c, cpu_lin(c, s, (uint16_t)(o + 1))) << 8));
+}
+static inline __attribute__((always_inline)) void data_flow(CPU *c, uint32_t a) {
+    uint32_t w = a - c->sh_lo;
+    if (w >= c->sh_len) return;
+    if (!c->sh_tag) { c->sh_hook(c->host, c, a); return; }
+    uint32_t r = c->rd_last - c->sh_lo;
+    w >>= 1;
+    if (w - c->sh_fixed >= 4) c->sh_tag[w] = r < c->sh_len ? c->sh_tag[r >> 1] : 0;
 }
 static inline void wb(CPU *c, uint16_t s, uint16_t o, uint8_t v) {
     uint32_t a = cpu_lin(c, s, o);
-    if (a - c->sh_lo < c->sh_len) c->sh_hook(c->host, c, a);
+    data_flow(c, a);
     if (a - c->wo_lo < c->wo_len) c->wo_ip[a - c->wo_lo] = c->wo_tag ? c->wo_tag : c->op_cs == c->wo_cs ? c->op_ip : 0xFFFF;
     uint32_t d = a - c->wt_lo;
     if (d < c->wt_len) {
@@ -72,7 +92,7 @@ static inline void wb(CPU *c, uint16_t s, uint16_t o, uint8_t v) {
 static inline void ww(CPU *c, uint16_t s, uint16_t o, uint16_t v) {
     uint32_t a = cpu_lin(c, s, o);
     if (a < 0x9FFFF && o != 0xFFFF) {
-        if (a - c->sh_lo < c->sh_len) c->sh_hook(c->host, c, a);
+        data_flow(c, a);
         if (a - c->wo_lo < c->wo_len) c->wo_ip[a - c->wo_lo] = c->wo_tag ? c->wo_tag : c->op_cs == c->wo_cs ? c->op_ip : 0xFFFF;
         if (a + 1 - c->wo_lo < c->wo_len) c->wo_ip[a + 1 - c->wo_lo] = c->wo_tag ? c->wo_tag : c->op_cs == c->wo_cs ? c->op_ip : 0xFFFF;
         uint32_t d = a - c->wt_lo;
@@ -84,7 +104,7 @@ static inline void ww(CPU *c, uint16_t s, uint16_t o, uint16_t v) {
             c->wt_map[d + 1] = 1;
             if (c->wt_tag) c->wt_tag[d + 1] = (uint16_t)(c->mem[c->wt_tag_src] | c->mem[c->wt_tag_src + 1] << 8);
         }
-        c->mem[a] = (uint8_t)v; c->mem[a + 1] = (uint8_t)(v >> 8); return;
+        st16(c->mem + a, v); return;
     }
     wb(c, s, o, (uint8_t)v);
     wb(c, s, (uint16_t)(o + 1), (uint8_t)(v >> 8));
@@ -93,8 +113,25 @@ static inline void ww(CPU *c, uint16_t s, uint16_t o, uint16_t v) {
 void cpu_push(CPU *c, uint16_t v) { c->r[SP] -= 2; ww(c, c->s[SS], c->r[SP], v); }
 uint16_t cpu_pop(CPU *c) { uint16_t v = rw(c, c->s[SS], c->r[SP]); c->r[SP] += 2; return v; }
 
-static inline uint8_t fetch8(CPU *c) { uint8_t v = c->mem[cpu_lin(c, c->s[CS], c->ip)]; c->ip++; return v; }
-static inline uint16_t fetch16(CPU *c) { uint16_t v = rw_code(c, c->s[CS], c->ip); c->ip += 2; return v; }
+
+/* The instruction being decoded: its position in locals (registers of the
+ * host). Read back from the CPU struct for each byte, every byte waited for
+ * the one before to be stored: that was the longest chain of the emulation.
+ * c->ip is kept up to date all the same. */
+typedef struct { const uint8_t *mem; uint32_t base, wrap; uint16_t ip; int seg_ovr; } Fetch;
+static inline __attribute__((always_inline)) uint8_t fetch8_(CPU *c, Fetch *f) {
+    uint8_t v = f->mem[(f->base + f->ip) & f->wrap];
+    c->ip = ++f->ip;
+    return v;
+}
+static inline __attribute__((always_inline)) uint16_t fetch16_(CPU *c, Fetch *f) {
+    uint32_t a = (f->base + f->ip) & f->wrap;
+    uint16_t v = a < 0x9FFFF && f->ip != 0xFFFF ? ld16(f->mem + a) : rw_code(c, c->s[CS], f->ip);
+    c->ip = f->ip = (uint16_t)(f->ip + 2);
+    return v;
+}
+#define fetch8(c) fetch8_(c, &f)
+#define fetch16(c) fetch16_(c, &f)
 
 /* byte registers: AL CL DL BL AH CH DH BH */
 static inline uint8_t getr8(CPU *c, int r) { return r < 4 ? (uint8_t)c->r[r] : (uint8_t)(c->r[r - 4] >> 8); }
@@ -109,6 +146,7 @@ void cpu_reset(CPU *c) {
         for (int b = 0; b < 8; b++) p ^= (i >> b) & 1;
         parity_tab[i] = p ? 0 : F_PF;
     }
+    cond_init();
     memset(c->r, 0, sizeof c->r);
     memset(c->s, 0, sizeof c->s);
     c->fl = 0x0002;
@@ -128,53 +166,46 @@ void cpu_interrupt(CPU *c, uint8_t num) {
 }
 
 /* ---------------------------------------------------------------- flags */
+/* the sign, zero and parity flags of a result */
+static inline uint32_t szp(uint32_t res, int w) {
+    res &= w ? 0xFFFF : 0xFF;
+    return (w ? res >> 8 & F_SF : res & F_SF) | (uint32_t)(!res) << 6 | parity_tab[res & 0xFF];
+}
 static inline void set_szp(CPU *c, uint32_t res, int w) {
-    c->fl &= (uint16_t)~(F_SF | F_ZF | F_PF);
-    if (w) {
-        res &= 0xFFFF;
-        if (res & 0x8000) c->fl |= F_SF;
-    } else {
-        res &= 0xFF;
-        if (res & 0x80) c->fl |= F_SF;
-    }
-    if (!res) c->fl |= F_ZF;
-    c->fl |= parity_tab[res & 0xFF];
+    c->fl = (uint16_t)((c->fl & ~(F_SF | F_ZF | F_PF)) | szp(res, w));
 }
 #define SETF(f, cond) do { if (cond) c->fl |= (f); else c->fl &= (uint16_t)~(f); } while (0)
 
-/* op: 0 add,1 or,2 adc,3 sbb,4 and,5 sub,6 xor,7 cmp */
-static uint16_t alu(CPU *c, int op, uint16_t a, uint16_t b, int w) {
-    uint32_t mask = w ? 0xFFFF : 0xFF, sign = w ? 0x8000 : 0x80;
-    uint32_t res, cf;
+#define F_ARITH (F_CF | F_PF | F_AF | F_ZF | F_SF | F_OF)
+/* op: 0 add,1 or,2 adc,3 sbb,4 and,5 sub,6 xor,7 cmp. The flags are worked
+ * out without branches: they follow the data, so the host cannot predict
+ * them. w is a constant where it matters (alu is inlined twice below). */
+static inline __attribute__((always_inline)) uint16_t alu_w(CPU *c, int op, uint32_t a, uint32_t b, int w) {
+    const uint32_t mask = w ? 0xFFFF : 0xFF; const int bits = w ? 16 : 8;
+    uint32_t res, fl = c->fl & ~(uint32_t)F_ARITH;
     switch (op) {
     case 0: case 2:
-        cf = (op == 2) ? (c->fl & F_CF) : 0;
-        res = (uint32_t)a + b + cf;
-        SETF(F_CF, res > mask);
-        SETF(F_OF, ((a ^ res) & (b ^ res) & sign) != 0);
-        SETF(F_AF, ((a ^ b ^ res) & 0x10) != 0);
-        set_szp(c, res, w);
-        return (uint16_t)(res & mask);
+        res = a + b + (op == 2 ? c->fl & F_CF : 0);
+        fl |= (res >> bits & 1) | ((a ^ b ^ res) & 0x10) | ((((a ^ res) & (b ^ res)) >> (bits - 1) & 1) << 11);
+        break;
     case 3: case 5: case 7:
-        cf = (op == 3) ? (c->fl & F_CF) : 0;
-        res = (uint32_t)a - b - cf;
-        SETF(F_CF, ((uint32_t)a) < (uint32_t)b + cf);
-        SETF(F_OF, ((a ^ b) & (a ^ res) & sign) != 0);
-        SETF(F_AF, ((a ^ b ^ res) & 0x10) != 0);
-        set_szp(c, res, w);
-        return (uint16_t)(res & mask);
+        res = a - b - (op == 3 ? c->fl & F_CF : 0);
+        fl |= (res >> 31) | ((a ^ b ^ res) & 0x10) | ((((a ^ b) & (a ^ res)) >> (bits - 1) & 1) << 11);
+        break;
     case 1: res = a | b; break;
     case 4: res = a & b; break;
     default: res = a ^ b; break;
     }
-    c->fl &= (uint16_t)~(F_CF | F_OF | F_AF);
-    set_szp(c, res, w);
+    c->fl = (uint16_t)(fl | szp(res, w));
     return (uint16_t)(res & mask);
 }
+static uint16_t alu16(CPU *c, int op, uint16_t a, uint16_t b) { return alu_w(c, op, a, b, 1); }
+static uint16_t alu8(CPU *c, int op, uint16_t a, uint16_t b) { return alu_w(c, op, a & 0xFF, b & 0xFF, 0); }
+static inline uint16_t alu(CPU *c, int op, uint16_t a, uint16_t b, int w) { return w ? alu16(c, op, a, b) : alu8(c, op, a, b); }
 
-static uint16_t inc_dec(CPU *c, uint16_t a, int dec, int w) {
+static inline uint16_t inc_dec(CPU *c, uint16_t a, int dec, int w) {
     uint16_t cf = c->fl & F_CF;
-    uint16_t r = alu(c, dec ? 5 : 0, a, 1, w);
+    uint16_t r = w ? (dec ? alu_w(c, 5, a, 1, 1) : alu_w(c, 0, a, 1, 1)) : alu8(c, dec ? 5 : 0, a, 1);
     c->fl = (uint16_t)((c->fl & ~F_CF) | cf);
     return r;
 }
@@ -270,31 +301,24 @@ typedef struct {
     uint16_t seg, off;
 } ModRM;
 
-static int seg_ovr; /* -1 none, else segment index */
+/* the registers of the address per rm and its segment */
+static const uint8_t rm_a[8] = {BX, BX, BP, BP, SI, DI, BP, BX}, rm_b[4] = {SI, DI, SI, DI};
+static const uint8_t rm_seg[8] = {DS, DS, SS, SS, DS, DS, SS, DS};
 
-static void decode_modrm(CPU *c, ModRM *m) {
-    uint8_t b = fetch8(c);
-    m->mod = b >> 6; m->reg = (b >> 3) & 7; m->rm = b & 7;
-    if (m->mod == 3) return;
-    uint16_t off = 0; int seg = DS;
-    switch (m->rm) {
-    case 0: off = c->r[BX] + c->r[SI]; break;
-    case 1: off = c->r[BX] + c->r[DI]; break;
-    case 2: off = c->r[BP] + c->r[SI]; seg = SS; break;
-    case 3: off = c->r[BP] + c->r[DI]; seg = SS; break;
-    case 4: off = c->r[SI]; break;
-    case 5: off = c->r[DI]; break;
-    case 6:
-        if (m->mod == 0) off = fetch16(c);
-        else { off = c->r[BP]; seg = SS; }
-        break;
-    case 7: off = c->r[BX]; break;
-    }
-    if (m->mod == 1) off += (uint16_t)(int8_t)fetch8(c);
-    else if (m->mod == 2) off += fetch16(c);
+static inline __attribute__((always_inline)) void decode_modrm_(CPU *c, Fetch *f, ModRM *m) {
+    uint8_t b = fetch8_(c, f);
+    int mod = b >> 6, rm = b & 7, seg = rm_seg[rm];
+    m->mod = mod; m->reg = (b >> 3) & 7; m->rm = rm;
+    if (mod == 3) { m->seg = m->off = 0; return; }
+    uint16_t off = c->r[rm_a[rm]];
+    if (rm < 4) off += c->r[rm_b[rm]];
+    if (mod == 0) { if (rm == 6) { off = fetch16_(c, f); seg = DS; } }
+    else if (mod == 1) off += (uint16_t)(int8_t)fetch8_(c, f);
+    else off += fetch16_(c, f);
     m->off = off;
-    m->seg = c->s[seg_ovr >= 0 ? seg_ovr : seg];
+    m->seg = c->s[f->seg_ovr >= 0 ? f->seg_ovr : seg];
 }
+#define decode_modrm(c, m) decode_modrm_(c, &f, m)
 
 static inline uint8_t rm_r8(CPU *c, ModRM *m) { return m->mod == 3 ? getr8(c, m->rm) : rb(c, m->seg, m->off); }
 static inline uint16_t rm_r16(CPU *c, ModRM *m) { return m->mod == 3 ? c->r[m->rm] : rw(c, m->seg, m->off); }
@@ -314,23 +338,21 @@ static void div_fault(CPU *c) {
     cpu_interrupt(c, 0);
 }
 
-static int cond(CPU *c, int cc) {
-    uint16_t f = c->fl; int r;
-    switch (cc >> 1) {
-    case 0: r = (f & F_OF) != 0; break;
-    case 1: r = (f & F_CF) != 0; break;
-    case 2: r = (f & F_ZF) != 0; break;
-    case 3: r = (f & (F_CF | F_ZF)) != 0; break;
-    case 4: r = (f & F_SF) != 0; break;
-    case 5: r = (f & F_PF) != 0; break;
-    case 6: r = ((f & F_SF) != 0) != ((f & F_OF) != 0); break;
-    default: r = (f & F_ZF) || (((f & F_SF) != 0) != ((f & F_OF) != 0)); break;
+/* the 16 conditions per state of the flags, from a table: a bit each. The
+ * index: CF, OF (moved to bit 1), PF, ZF and SF */
+static uint16_t cond_tab[256];
+static void cond_init(void) {
+    for (int i = 0; i < 256; i++) {
+        int cf = i & 1, of = i >> 1 & 1, pf = i >> 2 & 1, zf = i >> 6 & 1, sf = i >> 7 & 1;
+        int r[8] = {of, cf, zf, cf | zf, sf, pf, sf != of, zf | (sf != of)};
+        cond_tab[i] = 0;
+        for (int k = 0; k < 8; k++) cond_tab[i] |= (uint16_t)((r[k] ? 1 : 2) << (k * 2));
     }
-    return (cc & 1) ? !r : r;
 }
+static inline int cond(const CPU *c, int cc) { return cond_tab[(c->fl & 0xC5) | (c->fl >> 10 & 2)] >> cc & 1; }
 
 /* string op helpers */
-static void string_op(CPU *c, uint8_t op, int rep) {
+static void string_op(CPU *c, uint8_t op, int rep, int seg_ovr) {
     int w = op & 1;
     int d = (c->fl & F_DF) ? -(1 + w) : (1 + w);
     uint16_t sseg = c->s[seg_ovr >= 0 ? seg_ovr : DS];
@@ -389,18 +411,21 @@ static void unimpl(CPU *c, uint8_t op) {
     cpu_interrupt(c, 6);
 }
 
+/* the opcodes of which the 286 rejects some forms: 62, 8C-8F, C4-C7, FF */
+static const uint32_t form_check[8] = {0, 0, 0, 1u << 2, 0xFu << 12, 0, 0xFu << 4, 1u << 31};
+
 static void step(CPU *c) {
     int rep = 0;
-    seg_ovr = -1;
+    Fetch f = {c->mem, (uint32_t)c->s[CS] << 4, c->a20 ? 0xFFFFFFFFu : 0xFFFFFu, c->ip, -1};
     c->op_cs = c->s[CS]; c->op_ip = c->ip;
     uint8_t op;
     for (;;) {
         op = fetch8(c);
         switch (op) {
-        case 0x26: seg_ovr = ES; continue;
-        case 0x2E: seg_ovr = CS; continue;
-        case 0x36: seg_ovr = SS; continue;
-        case 0x3E: seg_ovr = DS; continue;
+        case 0x26: f.seg_ovr = ES; continue;
+        case 0x2E: f.seg_ovr = CS; continue;
+        case 0x36: f.seg_ovr = SS; continue;
+        case 0x3E: f.seg_ovr = DS; continue;
         case 0xF0: continue;           /* LOCK */
         case 0xF2: rep = 2; continue;  /* REPNE */
         case 0xF3: rep = 1; continue;  /* REP/REPE */
@@ -413,7 +438,7 @@ static void step(CPU *c) {
         else if (op == 0xC0 || op == 0xC1) op = (uint8_t)(op + 2);     /* RET imm, RET */
         else if (op == 0xC8 || op == 0xC9) op = (uint8_t)(op + 2);     /* RETF imm, RETF */
         else if (op == 0x0F) { c->s[CS] = cpu_pop(c); return; }       /* POP CS */
-    } else {
+    } else if (form_check[op >> 5] >> (op & 31) & 1) {
         /* the 286 rejects invalid forms (#UD, interrupt 6): a register
          * operand where memory is needed, a reg field that names nothing */
         uint8_t mr = c->mem[cpu_lin(c, c->s[CS], c->ip)];
@@ -431,33 +456,18 @@ static void step(CPU *c) {
     int w = op & 1;
     uint16_t a, b, t;
 
-    if (op < 0x40 && (op & 7) < 6) {
-        int aop = op >> 3;
-        switch (op & 7) {
-        case 0: case 1: decode_modrm(c, &m);
-            a = rm_read(c, &m, w); b = reg_read(c, m.reg, w);
-            t = alu(c, aop, a, b, w);
-            if (aop != 7) rm_write(c, &m, w, t);
-            return;
-        case 2: case 3: decode_modrm(c, &m);
-            a = reg_read(c, m.reg, w); b = rm_read(c, &m, w);
-            t = alu(c, aop, a, b, w);
-            if (aop != 7) reg_write(c, m.reg, w, t);
-            return;
-        case 4:
-            b = fetch8(c);
-            t = alu(c, aop, (uint8_t)c->r[AX], b, 0);
-            if (aop != 7) setr8(c, 0, (uint8_t)t);
-            return;
-        case 5:
-            b = fetch16(c);
-            t = alu(c, aop, c->r[AX], b, 1);
-            if (aop != 7) c->r[AX] = t;
-            return;
-        }
-    }
+    /* one case per opcode and width for the common ones: then the host has
+     * one jump to predict per instruction, with what it did before as a clue */
+#define ALU_CASES(o) \
+    case (o) * 8: decode_modrm(c, &m); t = alu_w(c, o, rm_r8(c, &m), getr8(c, m.reg), 0); if (o != 7) rm_w8(c, &m, (uint8_t)t); break; \
+    case (o) * 8 + 1: decode_modrm(c, &m); t = alu_w(c, o, rm_r16(c, &m), c->r[m.reg], 1); if (o != 7) rm_w16(c, &m, t); break; \
+    case (o) * 8 + 2: decode_modrm(c, &m); t = alu_w(c, o, getr8(c, m.reg), rm_r8(c, &m), 0); if (o != 7) setr8(c, m.reg, (uint8_t)t); break; \
+    case (o) * 8 + 3: decode_modrm(c, &m); t = alu_w(c, o, c->r[m.reg], rm_r16(c, &m), 1); if (o != 7) c->r[m.reg] = t; break; \
+    case (o) * 8 + 4: b = fetch8(c); t = alu_w(c, o, (uint8_t)c->r[AX], b, 0); if (o != 7) setr8(c, 0, (uint8_t)t); break; \
+    case (o) * 8 + 5: b = fetch16(c); t = alu_w(c, o, c->r[AX], b, 1); if (o != 7) c->r[AX] = t; break;
 
     switch (op) {
+    ALU_CASES(0) ALU_CASES(1) ALU_CASES(2) ALU_CASES(3) ALU_CASES(4) ALU_CASES(5) ALU_CASES(6) ALU_CASES(7)
     case 0x06: cpu_push(c, c->s[ES]); break;
     case 0x07: c->s[ES] = cpu_pop(c); break;
     case 0x0E: cpu_push(c, c->s[CS]); break;
@@ -528,13 +538,9 @@ static void step(CPU *c) {
     case 0x6C: case 0x6D: case 0x6E: case 0x6F:
     case 0xA4: case 0xA5: case 0xA6: case 0xA7:
     case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF:
-        string_op(c, op, rep); break;
-    case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
-    case 0x78: case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F: {
-        int8_t d = (int8_t)fetch8(c);
-        if (cond(c, op & 15)) c->ip += (uint16_t)d;
-        break;
-    }
+        string_op(c, op, rep, f.seg_ovr); break;
+#define JCC(cc) case 0x70 + (cc): { int8_t d = (int8_t)fetch8(c); if (cond(c, cc)) c->ip += (uint16_t)d; break; }
+    JCC(0) JCC(1) JCC(2) JCC(3) JCC(4) JCC(5) JCC(6) JCC(7) JCC(8) JCC(9) JCC(10) JCC(11) JCC(12) JCC(13) JCC(14) JCC(15)
     case 0x80: case 0x81: case 0x82: case 0x83:
         decode_modrm(c, &m);
         a = rm_read(c, &m, w);
@@ -553,8 +559,10 @@ static void step(CPU *c) {
         a = rm_read(c, &m, w); b = reg_read(c, m.reg, w);
         rm_write(c, &m, w, b); reg_write(c, m.reg, w, a);
         break;
-    case 0x88: case 0x89: decode_modrm(c, &m); rm_write(c, &m, w, reg_read(c, m.reg, w)); break;
-    case 0x8A: case 0x8B: decode_modrm(c, &m); reg_write(c, m.reg, w, rm_read(c, &m, w)); break;
+    case 0x88: decode_modrm(c, &m); rm_w8(c, &m, getr8(c, m.reg)); break;
+    case 0x89: decode_modrm(c, &m); rm_w16(c, &m, c->r[m.reg]); break;
+    case 0x8A: decode_modrm(c, &m); setr8(c, m.reg, rm_r8(c, &m)); break;
+    case 0x8B: decode_modrm(c, &m); c->r[m.reg] = rm_r16(c, &m); break;
     case 0x8C: decode_modrm(c, &m); rm_w16(c, &m, c->s[m.reg & 3]); break;
     case 0x8D: decode_modrm(c, &m); c->r[m.reg] = m.off; break;
     case 0x8E: decode_modrm(c, &m); c->s[m.reg & 3] = rm_r16(c, &m); if ((m.reg & 3) == SS) c->inhibit_irq = 1; break;
@@ -579,10 +587,10 @@ static void step(CPU *c) {
     case 0x9D: c->fl = (uint16_t)((cpu_pop(c) & 0x0FD5) | (c->model == CPU_8086 ? 0xF002 : 0x0002)); break;
     case 0x9E: c->fl = (uint16_t)((c->fl & 0xFF00) | ((c->r[AX] >> 8) & 0xD5) | 0x02); break;
     case 0x9F: setr8(c, 4, (uint8_t)((c->fl & 0xD5) | 0x02)); break;
-    case 0xA0: { uint16_t o = fetch16(c); setr8(c, 0, rb(c, c->s[seg_ovr >= 0 ? seg_ovr : DS], o)); break; }
-    case 0xA1: { uint16_t o = fetch16(c); c->r[AX] = rw(c, c->s[seg_ovr >= 0 ? seg_ovr : DS], o); break; }
-    case 0xA2: { uint16_t o = fetch16(c); wb(c, c->s[seg_ovr >= 0 ? seg_ovr : DS], o, (uint8_t)c->r[AX]); break; }
-    case 0xA3: { uint16_t o = fetch16(c); ww(c, c->s[seg_ovr >= 0 ? seg_ovr : DS], o, c->r[AX]); break; }
+    case 0xA0: { uint16_t o = fetch16(c); setr8(c, 0, rb(c, c->s[f.seg_ovr >= 0 ? f.seg_ovr : DS], o)); break; }
+    case 0xA1: { uint16_t o = fetch16(c); c->r[AX] = rw(c, c->s[f.seg_ovr >= 0 ? f.seg_ovr : DS], o); break; }
+    case 0xA2: { uint16_t o = fetch16(c); wb(c, c->s[f.seg_ovr >= 0 ? f.seg_ovr : DS], o, (uint8_t)c->r[AX]); break; }
+    case 0xA3: { uint16_t o = fetch16(c); ww(c, c->s[f.seg_ovr >= 0 ? f.seg_ovr : DS], o, c->r[AX]); break; }
     case 0xA8: alu(c, 4, (uint8_t)c->r[AX], fetch8(c), 0); break;
     case 0xA9: alu(c, 4, c->r[AX], fetch16(c), 1); break;
     case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
@@ -639,7 +647,7 @@ static void step(CPU *c) {
         break;
     }
     case 0xD6: setr8(c, 0, (c->fl & F_CF) ? 0xFF : 0); break; /* SALC */
-    case 0xD7: setr8(c, 0, rb(c, c->s[seg_ovr >= 0 ? seg_ovr : DS], (uint16_t)(c->r[BX] + (c->r[AX] & 0xFF)))); break;
+    case 0xD7: setr8(c, 0, rb(c, c->s[f.seg_ovr >= 0 ? f.seg_ovr : DS], (uint16_t)(c->r[BX] + (c->r[AX] & 0xFF)))); break;
     case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF:
         decode_modrm(c, &m); /* no coprocessor: ignore */
         break;

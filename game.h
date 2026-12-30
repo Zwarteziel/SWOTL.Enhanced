@@ -216,6 +216,9 @@ typedef struct GameInfo {
      * profile sets (e.g. from scan once it found the routine); it may change
      * registers and ip. NULL = no address hooks (no cost). */
     void (*addr_hook)(struct Machine *m, int k);
+    /* the game ran into F1 E0..F1 EF, an instruction the profile has put into
+     * its code (n = 0..15): unlike an address hook it costs nothing elsewhere */
+    void (*trap)(struct Machine *m, int n);
     /* sound: audio_tick runs once per millisecond of generated sound, in
      * step with it (e.g. sound effects made of FM notes, written with
      * machine_opl_write); speaker_to_opl replaces the core's way of playing

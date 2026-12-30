@@ -627,6 +627,8 @@ typedef struct {
     int pace_more;         /* of which added because the game cannot keep up (fps_by_clock) */
     double pace_rate;      /* frame rate given to the machine */
     double pace_wall, pace_emu, pace_avg;
+    double top_mips;       /* the CPU speed for now, see speed_reserve */
+    double sr_run; uint64_t sr_ic;
     Uint64 refresh_check;
     int refresh_told;      /* refresh rate for which "frame pacing off" was shown */
     char gl_error[512];
@@ -776,7 +778,7 @@ static int apply_rate_ticks(App *a) {
 }
 static void apply_rate(App *a) {
     a->pace_n = 0;
-    if (apply_rate_ticks(a)) return;
+    if (apply_rate_ticks(a)) { machine_set_show_lock(a->m, 0, 0, 0); return; }
     if ((a->cfg.frame_pacing || a->pace_fits) && a->cfg.frame_rate > 0 && a->refresh >= 30 && a->pace_avg > 0.7 / a->refresh) {
         /* the number of refreshes per frame that comes closest to frame_rate;
          * more than 12% off (e.g. 30 fps on a 75 Hz monitor: 25 or 37.5) would
@@ -800,9 +802,10 @@ static void apply_rate(App *a) {
      * again with room to spare. */
     if (GAME.fps_by_clock && a->pace_n) {
         double w = machine_pace_work(a->m), step = 1e6 / a->refresh;
-        int cur = a->pace_n + a->pace_more, need = w > 0 ? (int)ceil(w * 1.05 / step) : 0;
+        /* one frame in ten a little late is better than a much lower rate */
+        int cur = a->pace_n + a->pace_more, need = w > 0 ? (int)ceil(w * 0.9 / step) : 0;
         if (need > cur) cur = need;
-        else if (cur > a->pace_n && w > 0 && w * 1.2 <= (cur - 1) * step) cur--;
+        else if (cur > a->pace_n && w > 0 && w * 1.05 <= (cur - 1) * step) cur--;
         int cap = (int)(a->refresh / 15);
         if (cap < a->pace_n) cap = a->pace_n;
         if (cur > cap) cur = cap;
@@ -831,11 +834,37 @@ static void apply_rate(App *a) {
     machine_set_tick_lock(a->m, scale, lock);
     double r = a->pace_n ? a->refresh / a->pace_n : a->cfg.frame_rate;
     if (r != a->pace_rate) { a->pace_rate = r; set_game_rate(a, r); }
+    /* and every frame on the screen equally long, whatever the work it took */
+    machine_set_show_lock(a->m, a->refresh > 0 ? 1e6 / a->refresh : 0, GAME.fps_by_clock && lock ? a->pace_n : 0,
+                          a->cfg.hires && a->pace_n > 1);
+}
+/* A game that moves by the clock may use a faster CPU than the ini file says
+ * when a busy sky asks for it: rather that than half the frames (on a monitor
+ * of 144 Hz the next even rate below 48 is 24). As much as this computer can
+ * emulate and still show every refresh; called once a second. */
+static void speed_reserve(App *a) {
+    double ns = 0, top = a->cfg.mips;
+    uint64_t ic = a->m->cpu.icount;
+    if (ic > a->sr_ic + 5000000) ns = a->sr_run * 1e9 / (double)(ic - a->sr_ic);
+    a->sr_run = 0; a->sr_ic = ic;
+    if (GAME.fps_by_clock && a->pace_n && a->cfg.frame_rate > 0 && ns > 0 && machine_in_3d(a->m)) {
+        double period = (a->pace_n - a->pace_more > 0 ? (int)(a->refresh / a->cfg.frame_rate + 0.5) : a->pace_n) * 1e6 / a->refresh;
+        if (period < 1e6 / a->refresh) period = 1e6 / a->refresh;
+        double w = machine_pace_work(a->m), need = w * a->m->ips / (0.85 * period), can = 900.0 / ns;
+        if (can > a->cfg.mips * 1.5) can = a->cfg.mips * 1.5;
+        if (need > can) need = can;
+        if (need > top) top = need;
+        if (top < a->top_mips * 0.97) top = a->top_mips * 0.97;   /* down again slowly */
+    }
+    if (top > a->top_mips && a->m->ips >= a->top_mips * 0.99) machine_set_speed(a->m, top);
+    a->top_mips = top;
+    if (a->m->ips > top) machine_set_speed(a->m, top);
 }
 static void check_refresh(App *a) {
     SDL_DisplayID d = SDL_GetDisplayForWindow(a->win);
     const SDL_DisplayMode *dm = d ? SDL_GetCurrentDisplayMode(d) : NULL;
     a->refresh = dm ? dm->refresh_rate : 0;
+    speed_reserve(a);
     apply_rate(a);
 }
 
@@ -931,7 +960,56 @@ static void gl_text_box(App *a, int x, int y, const char *txt, uint32_t col) {
     crtgl_overlay(a->gl, buf, bw, bh, x * 2, y * 2, 2);
 }
 
+#ifdef CORE_DIAG_TIMING
+/* a diagnostic build: where the time of each refresh goes, summed up in
+ * timing-summary.log every ten seconds of flight */
+static double dg_compose, dg_draw, dg_swap;
+#include <cpuid.h>
+static double dg_now(void) { return (double)SDL_GetPerformanceCounter() * 1000.0 / (double)SDL_GetPerformanceFrequency(); }
+static int dg_cmp(const void *x, const void *y) { double p = *(const double *)x, q = *(const double *)y; return p < q ? -1 : p > q; }
+static void dg_loop(App *a, double dt, double run) {
+    static uint64_t ic0; static double runsum;
+    static FILE *f; static double v[5][8192], t0; static int n, missed, sec;
+    static uint64_t f0; static uint32_t s0[8], r0[8];
+    Machine *m = a->m;
+    if (!machine_in_3d(m)) { n = 0; return; }
+    double now = dg_now();
+    if (!f) {
+        char p[1200]; snprintf(p, sizeof p, "%stiming-summary.log", a->base); f = fopen(p, "w");
+        if (!f) return;
+        int w = 0, h = 0; SDL_GetWindowSizeInPixels(a->win, &w, &h);
+        fprintf(f, "%s %s, refresh %.2f Hz, window %dx%d, %d cores, sse4.1 %d avx2 %d, %s\n", GAME.name, APP_VERSION, a->refresh, w, h,
+                SDL_GetNumLogicalCPUCores(), SDL_HasSSE41(), SDL_HasAVX2(), a->gl ? crtgl_info(a->gl) : "sdl");
+        fprintf(f, "frame_rate %g frame_pacing %d hires %d shader %s mips %g dots %d\n", a->cfg.frame_rate, a->cfg.frame_pacing, a->cfg.hires, shader_to_str(a->cfg.shader), a->cfg.mips, a->cfg.ground_dots);
+        unsigned id[13] = {0};
+        for (unsigned k = 0; k < 3; k++) __get_cpuid(0x80000002u + k, &id[k * 4], &id[k * 4 + 1], &id[k * 4 + 2], &id[k * 4 + 3]);
+        fprintf(f, "%s\n", (char *)id);
+        fprintf(f, "times in ms per refresh: median/95%%/max\n");
+    }
+    if (!n) { t0 = now; missed = 0; ic0 = m->cpu.icount; runsum = 0; f0 = machine_frames(m); memcpy(s0, m->show_gaps, sizeof s0); memcpy(r0, m->ready_gaps, sizeof r0); }
+    if (n < 8192) {
+        v[0][n] = dt * 1000; v[1][n] = run * 1000; v[2][n] = dg_compose; v[3][n] = dg_draw; v[4][n] = dg_swap; n++;
+        if (n > 1 && a->refresh > 0 && dt * a->refresh > 1.5) missed++;
+    }
+    if (n > 1) runsum += run;
+    if (now - t0 < 10000) return;
+    fprintf(f, "%4d s: fps %.1f of %.1f, refreshes %d missed %d, mips %.0f, work95 %.1f |", sec += 10, (double)(machine_frames(m) - f0) * 1000 / (now - t0), a->pace_rate, n, missed, m->ips, machine_pace_work(m) / 1000);
+    static const char *nm[5] = {"loop", "emulation", "compose", "draw", "swap"};
+    for (int k = 0; k < 5; k++) { qsort(v[k], (size_t)n, sizeof(double), dg_cmp); fprintf(f, " %s %.1f/%.1f/%.1f", nm[k], v[k][n / 2], v[k][n * 95 / 100], v[k][n - 1]); }
+    fprintf(f, " | ns/instr %.1f", runsum * 1e9 / (double)(m->cpu.icount - ic0 + 1));
+    fprintf(f, " | shown after");
+    for (int k = 0; k < 8; k++) if (m->show_gaps[k] - s0[k]) fprintf(f, " %d:%u", k, m->show_gaps[k] - s0[k]);
+    fprintf(f, " | ready after");
+    for (int k = 0; k < 8; k++) if (m->ready_gaps[k] - r0[k]) fprintf(f, " %d:%u", k, m->ready_gaps[k] - r0[k]);
+    fprintf(f, "\n"); fflush(f);
+    n = 0;
+}
+#endif
+
 static void present_gl(App *a, const uint32_t *img, int w, int h) {
+#ifdef CORE_DIAG_TIMING
+    double dg0 = dg_now();
+#endif
     int shader = a->cfg.shader;
     const char *nm = crtgl_frame(a->gl, img, w, h, img == a->hframe, shader, a->cfg.scale_mode,
                                  a->cfg.aspect, a->cfg.integer_only, &a->dst);
@@ -981,7 +1059,13 @@ static void present_gl(App *a, const uint32_t *img, int w, int h) {
             done = 1;
         }
     }
+#ifdef CORE_DIAG_TIMING
+    double dg1 = dg_now(); dg_draw = dg1 - dg0;
+#endif
     crtgl_swap(a->gl);
+#ifdef CORE_DIAG_TIMING
+    dg_swap = dg_now() - dg1;
+#endif
 }
 
 static void present(App *a) {
@@ -994,7 +1078,14 @@ static void present(App *a) {
          * resolutions */
         static Uint64 last_ok;
         Uint64 now = SDL_GetTicks();
+#ifdef CORE_DIAG_TIMING
+        double dg0 = dg_now();
+#endif
+        a->m->hires_keep = 1;   /* nothing else draws in hframe */
         if (machine_render_hires(a->m, a->cfg.hires, a->hframe)) last_ok = now;
+#ifdef CORE_DIAG_TIMING
+        dg_compose = dg_now() - dg0;
+#endif
         if (last_ok && now - last_ok < 250) { img = a->hframe; w = 320 * a->cfg.hires; h = 200 * a->cfg.hires; }
     }
     {   /* test hook: save the presented pictures, "<emulated s>,<count>" */
@@ -2288,12 +2379,14 @@ int main(int argc, char **argv) {
         if (GAME.frame) GAME.frame(a->m);
         if (a->src_audio && GAME.audio->update) GAME.audio->update(a->src, a->m);
         double spent = (SDL_GetPerformanceCounter() - t0) / freq;
+        a->sr_run += spent;
         /* adaptive speed: keep emulation below ~80% of the frame budget */
         if (dt > 0.001) {
             double load = spent / dt;
             load_avg = load_avg * 0.9 + load * 0.1;
-            if (load_avg > 0.85 && a->m->ips > 4) a->m->ips *= 0.97;
-            else if (load_avg < 0.6 && a->m->ips < a->cfg.mips) { a->m->ips *= 1.01; if (a->m->ips > a->cfg.mips) a->m->ips = a->cfg.mips; }
+            double top = a->top_mips > a->cfg.mips ? a->top_mips : a->cfg.mips;
+            if (load_avg > 0.85 && a->m->ips > 4) machine_set_speed(a->m, a->m->ips * 0.97);
+            else if (load_avg < 0.6 && a->m->ips < top) machine_set_speed(a->m, a->m->ips * 1.01 > top ? top : a->m->ips * 1.01);
         }
         if (debug_after > 0 && SDL_GetTicks() > (Uint64)(debug_after * 1000)) {
             fprintf(stderr, "[debug] t=%.1fs emulated=%.1fs ips=%.1f load=%.2f mode=%02X\n", SDL_GetTicks() / 1000.0, a->m->time_us / 1e6, a->m->ips, load_avg, a->m->vmode);
@@ -2361,6 +2454,7 @@ int main(int argc, char **argv) {
 #endif
         present(a);
 #ifdef CORE_DIAG_TIMING
+        dg_loop(a, dt, spent);
         {   /* a diagnostic build: slow loops and the state, in timing-diag.log */
             static FILE *df; static double emu_prev; static Uint64 n_loops;
             if (!df) { char p[1200]; snprintf(p, sizeof p, "%stiming-diag.log", a->base); df = fopen(p, "w");

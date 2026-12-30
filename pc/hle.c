@@ -1638,6 +1638,7 @@ static void int1a(Machine *m) {
 static void hle_dispatch(void *host, CPU *c, uint8_t num) {
     Machine *m = host;
     m->int_count[num]++;
+    if (num >= 0xE0 && num < 0xF0 && GAME.trap) { GAME.trap(m, num - 0xE0); return; }
     uint16_t ax = R(AX);
     switch (num) {
     case 0x08: { /* BIOS timer tick */

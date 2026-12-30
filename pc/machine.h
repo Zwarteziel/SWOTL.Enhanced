@@ -64,6 +64,12 @@ typedef struct Machine {
     double tick_scale; int pace_ticks;
     int pace_stall; uint32_t pace_lin; uint16_t pace_sp;
     uint64_t pace_waits, pace_late;
+    /* frames put on the screen at even refreshes (machine_set_show_lock):
+     * the refresh now emulated, that of the last picture and of when it was
+     * ready, and how many frames in a row were ready early */
+    double show_step_us, show_t0, show_held; int show_n, show_wait, show_ahead;
+    uint64_t show_slot, show_last, show_ready; int show_early, show_count;
+    uint32_t show_gaps[8], ready_gaps[8];   /* refreshes between two frames: as shown, and as ready (tests) */
     int post_fx;             /* GAME.post_render on */
     int ground_dots;         /* ground dots on (GAME.dots_help, pc/dots.h) */
     int dots_random;         /* ... scattered around the grid, else in a neat grid (ini ground_dots_randomize=1) */
@@ -279,6 +285,8 @@ typedef struct Machine {
     /* experimental high-resolution 3D view (NULL = off) */
     uint8_t su_codes[16]; int su_n, su_i, su_down; double su_next_us; /* start-up keys */
     void *hires;             /* the game's high-resolution view (GAME.view), or NULL */
+    int hires_keep;          /* the caller keeps the picture of machine_render_hires between two calls:
+                              * only what changed needs to be drawn again */
     int hires_sources;       /* source view of the high-resolution 3D view (Ctrl+F3) */
     int hires_hold;          /* steady strip below the horizon (Ctrl+F2), default on */
 } Machine;
@@ -350,10 +358,24 @@ void machine_set_frame_rate(Machine *m, double fps);
 /* the time (us) within which the game drew 95% of its last 64 frames in the
  * 3D view while paced, 0 = not known yet */
 double machine_pace_work(Machine *m);
+/* another CPU speed (m->ips) in the middle of the game: machine_pace_work goes
+ * on with what the last frames would have taken at it */
+void machine_set_speed(Machine *m, double ips);
 /* lock the paced frames to the game's timer: the timer runs scale times as
  * fast (close to 1), and every frame is exactly ticks timer ticks long;
  * ticks 0 = off (scale 1) */
 void machine_set_tick_lock(Machine *m, double scale, int ticks);
+/* Put the paced frames on the screen at even refreshes. A frame is shown at
+ * the first refresh after the game copied it to the screen, and that moment
+ * moves with the work it took: frames that are paced evenly still come 2, 3
+ * or 4 refreshes apart. With this the copy waits for the refresh that is
+ * refreshes after that of the last frame. A frame that comes too late moves
+ * the later ones along; after some seconds of frames ready early they move
+ * back. Each machine_run call must be one refresh of step_us (or some whole
+ * number of them). refreshes 0 = off. ahead = 1: a frame is shown at the
+ * earliest one refresh after it is ready, so that a thread can draw it at a
+ * high resolution in the meantime (GameView) */
+void machine_set_show_lock(Machine *m, double step_us, int refreshes, int ahead);
 /* the rate the game has set for its timer (PIT channel 0), in Hz */
 double machine_timer_hz(Machine *m);
 /* the vertical retrace at hz (0 = 70 Hz); idle = sleep through retrace waits */
