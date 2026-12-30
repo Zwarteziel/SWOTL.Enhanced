@@ -4,7 +4,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.35
+Version 0.2.36
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -41,7 +41,9 @@ _Controls_
 _Gameplay_
 - **Speed** The title bar shows the game's speed (`speed`): emulated time against real time. At 100% the game runs as fast as on a real PC.
 
-- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle. The flight view is held at 60 frames per second (48 on a 144 Hz monitor), each exactly as long as the next on the game's timer, so that the picture moves evenly (`frame_rate`, `frame_pacing`; Ctrl+R).
+- **Frame rate** The emulated CPU adapts to your PC. The flight model runs on the game's 237 Hz timer, so fps do not change how planes handle. The flight view is held at 60 frames per second (48 on a 144 Hz monitor), each exactly as long as the next on the game's timer, so that the picture moves evenly (`frame_rate`, `frame_pacing`; Ctrl+R). In a busy sky the emulated CPU runs up to one and a half times as fast as set, if your PC can manage it.
+
+- **Smooth rudder** The original moves the rudder, and the nose with it, in ten steps per second. At a modern frame rate that shows as jerks, so the view now glides from one step to the next. The flight itself is the same.
 
 - **Mouse** The mouse is captured when you click in the window.
 
@@ -279,7 +281,8 @@ Limits of this first version:
 
 ## Settings (`swotl-enhanced.ini`)
 
-- `mips`: the highest emulated CPU speed. The default is 60 (40 up to v0.2.25; an
+- `mips`: the emulated CPU speed (in a busy sky up to 1.5 times as much, to
+  hold the frame rate). The default is 60 (40 up to v0.2.25; an
   ini file with 40 is updated once, any other value is kept), enough for 60 frames per second at
   `detail=5`. About 20 is a fast 486. More speed gives a smoother 3D view.
 - `frame_rate`: frames per second in the flight view, 60 by default. It does not
@@ -343,7 +346,7 @@ The Windows build is cross-compiled on Linux with mingw-w64 and a static SDL3
 [ZWZ.DOS.Enhanced.Core](https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core), the core shared by the Enhanced projects).
 SWOTL's own parts are `src/game.c` (the game profile: command line, settings,
 the game's frame routine and throttle), `src/hires.c` (the high-resolution
-3D view) and `src/light.c` (the time of day). `core/tools/headless.c` runs the game without a window from a script
+3D view), `src/hires_sse41.c` (the same for processors with SSE4.1) and `src/light.c` (the time of day). `core/tools/headless.c` runs the game without a window from a script
 with key presses, mouse clicks and screenshots, for tests; the environment
 variable `LWAC_CLOCK` (seconds since 1970) starts the game's clock at a fixed
 time, so that test runs repeat exactly.

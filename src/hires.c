@@ -33,6 +33,7 @@
 #include "machine.h"
 #include "dots.h"
 #include "sprites.h"
+#include "worker.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,12 +126,18 @@ static const Vars releases[2] = {
     {24, 0x994A + 24, 0x9B0E + 24, 0xA7B6 + 24, 0xA8BC + 24, 0xA970 + 24, 0xAA54 + 24, 0x633A + 24, 0x6400 + 24, 0x6640 + 24},
 };
 
+/* the redrawn view of a frame (see build_view): the colours, where each pixel
+ * comes from (SRC_*, for the light and the source view), and the ground
+ * shapes with houses on them (no dots) */
+typedef struct { uint8_t *hidx, *hsrc, *bmask; size_t size; uint64_t serial; int n; } HView;
+typedef struct Target Target;
+
 struct Hires {
     int found;           /* 1 = routines found, -1 = not supported, 0 = not yet */
     uint16_t cs;
     uint16_t ds;
     uint8_t bpmap[8192];
-    HFrame fr[3];
+    HFrame fr[4];        /* captured, copied, shown, and one the redraw thread may still be busy with */
     int cur;             /* frame being captured */
     int pend;            /* captured, being copied to the screen, -1 = none */
     int ready;           /* last frame fully on the screen, -1 = none */
@@ -141,10 +148,16 @@ struct Hires {
     uint32_t gen;
     uint8_t save_vars[0x600], save_stack[512], save_code[18];
     uint64_t serial;
-    /* compose scratch; hidx holds the redrawn view of frame hidx_serial */
-    uint8_t *hidx; size_t hidx_size;
-    uint8_t *dmask;      /* ground (and water if wanted) per hires pixel, for the ground dots */
-    uint8_t *bmask;      /* per hires pixel: ground shape with houses on it (no dots) */
+    HView view[4];       /* of fr[] */
+    /* The view of a frame is redrawn on a thread of its own as soon as the
+     * game has finished the frame, while the emulation goes on; by the time
+     * the frame is on the screen it is ready. Only when the app keeps the
+     * picture (hires_keep); otherwise when it is asked for. */
+    Worker *worker; int ahead_n, job, job_n, job_hold;
+    /* two more for the pictures of aircraft, smoke and explosions, which can
+     * fill the view many times over: each draws a band of the rows */
+    struct Band { Hires *h; const HFrame *f; const Target *t; int from, to, y0, y1; Worker *w; } band[3]; int bands;
+    uint8_t *dmask; size_t dmask_size; /* ground (and water if wanted) per hires pixel, for the ground dots */
     const Vars *rel;     /* the release of the game */
     int dots_ok;         /* the camera routine is where it is expected */
     uint16_t *wo;        /* owner per byte of OWN_LO..+OWN_LEN (cpu.h wo_*) */
@@ -154,13 +167,10 @@ struct Hires {
     struct { int16_t gx, gy; int n; uint32_t gen; float x, y; } follow[256];
     int wo_ok;           /* the object and sky routines are where they are expected */
     uint16_t wo_stack[8]; int wo_sp;
-    /* where each pixel of hidx comes from (SRC_*), for the source view */
-    uint8_t *hsrc;
     /* the strip just below the horizon as last shown, per column and
      * distance below the horizon (see hold_strip) */
     uint8_t *hold_col; uint16_t *hold_cand; size_t hold_size; int hold_hw, hold_ok;
     uint16_t *sbuf; size_t sbuf_size; /* ground in the renderer's sheared frame */
-    uint64_t hidx_serial; int hidx_n;
     uint8_t skip[MAX_ITEMS];
     /* ground shapes (by their first edge) whose redraw disagrees with the
      * game's pixels, left out (see draw_ground) */
@@ -176,10 +186,10 @@ struct Hires {
     int32_t ec_game, ec_n; int ec_ok;
     /* where the values in the game's data segment came from: per word, the
      * number of the projection (<< 2) and 1 for its x, 2 for its y; 0 for
-     * anything else (see hires_data_write) */
+     * anything else (see record_proj) */
     uint32_t dtag[32768];
     struct { int32_t x, y; float fx, fy; uint32_t id; unsigned gen; } prec[4096];
-    uint32_t pseq, cur_proj;
+    uint32_t pseq;
     /* the colour tables per scanline (shade, bare ground, sky), as last
      * used, relative to the game's horizon (see stabilize) */
     int16_t st_prev[3][ST_N], st_cand[3][ST_N]; int st_ok[3];
@@ -212,6 +222,12 @@ struct Hires {
     uint8_t bgk1[320 * VIEW_MAX], sky1[320 * VIEW_MAX];
     /* background pixels filled from a neighbour (not the game's own pixel) */
     uint8_t cov1[320 * VIEW_MAX];
+    /* what the last picture was made of (see hires_compose), and how
+     * often the game has drawn or copied a frame since */
+    struct Look { const uint32_t *out; int n, sources, light, vw, vh, sx, sy, cam; uint8_t mask, hh, mm, ss; } look;
+    struct Shown { uint64_t serial; uint32_t stamp; int ready, pend, dots, random, spacing, no_sea; } shown;
+    uint8_t made_vram[64000]; uint32_t made_pal[256];
+    uint32_t stamp; double kept_us;   /* when the picture was last up to date */
 };
 
 static int dbg_on(void);
@@ -248,6 +264,13 @@ static const Sig sigs[] = {
 };
 static const uint16_t bps[] = {0x02F1, 0x9230, 0x03CD, 0x03FD, 0xA0C4, 0xA234, 0xA28F, 0x7EB6, 0x663F, 0x8A8B, 0x8C6B, 0x7FB2, 0x7621, 0x7B42, 0x7BBF, 0x8CEC, 0x8D26, 0x769A, 0x9122, 0x7EB5, 0x7B09};
 
+static void start_job(Hires *h, const Machine *m, int k) {
+    if (!h->worker) return;
+    h->job = k; h->job_n = h->ahead_n; h->job_hold = m->hires_hold;
+    worker_start(h->worker);
+}
+static void wait_view(void *h) { worker_wait(((Hires *)h)->worker); }
+
 Hires *hires_create(void) {
     Hires *h = calloc(1, sizeof *h);
     if (!h) return NULL;
@@ -265,9 +288,10 @@ Hires *hires_create(void) {
 
 void hires_destroy(Hires *h) {
     if (!h) return;
-    free(h->hidx);
-    free(h->hsrc);
-    free(h->dmask); free(h->bmask);
+    worker_destroy(h->worker);
+    for (int i = 0; i < 3; i++) worker_destroy(h->band[i].w);
+    for (int i = 0; i < 4; i++) { free(h->view[i].hidx); free(h->view[i].hsrc); free(h->view[i].bmask); }
+    free(h->dmask);
     free(h->wo);
     sprites_destroy(h->sprites);
     free(h->hold_col); free(h->hold_cand);
@@ -348,7 +372,7 @@ int hires_scan(Hires *h, Machine *m, int in_3d) {
             h->spr_ok = h->wo_ok;
             for (size_t i = 0; i < sizeof ps / sizeof ps[0]; i++)
                 if (!sig_ok(m->mem + base, &ps[i], h->rel->shift)) h->spr_ok = 0;
-            if (h->spr_ok && !h->sprites) h->sprites = sprites_create();
+            if (h->spr_ok && !h->sprites && (h->sprites = sprites_create())) sprites_on_evict(h->sprites, wait_view, h);
             if (!h->sprites) h->spr_ok = 0;
         }
         attach(h, m);
@@ -362,7 +386,7 @@ int hires_scan(Hires *h, Machine *m, int in_3d) {
 void hires_detach(Hires *h, Machine *m) {
     (void)h;
     m->cpu.bp_cs = 0;
-    m->cpu.sh_len = 0;
+    m->cpu.sh_len = 0; m->cpu.sh_tag = NULL;
     m->cpu.wt_len = 0;
     m->cpu.wt_tag = NULL;
     m->cpu.wo_len = 0; m->cpu.wo_tag = 0;
@@ -413,16 +437,10 @@ static void record_proj(Hires *h, int32_t x, int32_t y, float fx, float fy) {
     h->prec[id & 4095].x = x; h->prec[id & 4095].y = y;
     h->prec[id & 4095].fx = fx; h->prec[id & 4095].fy = fy;
     h->prec[id & 4095].id = id; h->prec[id & 4095].gen = h->gen;
-    h->cur_proj = id;
-}
-
-void hires_data_write(Hires *h, Machine *m, CPU *c, uint32_t a) {
-    (void)m;
-    uint32_t w = (a - c->sh_lo) >> 1, r = c->rd_last - c->sh_lo;
-    uint32_t tag = 0;
-    if (r >= 0x22DE && r < 0x22E6) { if (h->cur_proj) tag = h->cur_proj << 2 | (r < 0x22E2 ? 1u : 2u); }
-    else if (r < 0x10000) tag = h->dtag[r >> 1];
-    h->dtag[w & 32767] = tag;
+    /* the projection's result, [22DE] (x) and [22E2] (y): what the game copies
+     * from there has this number (the CPU copies the tags, see cpu.h sh_tag) */
+    h->dtag[0x22DE >> 1] = h->dtag[0x22E0 >> 1] = id << 2 | 1;
+    h->dtag[0x22E2 >> 1] = h->dtag[0x22E4 >> 1] = id << 2 | 2;
 }
 
 /* the precise position of the point at DS:off (x, y as 32-bit values) */
@@ -941,8 +959,10 @@ static void sprite(Hires *h, Machine *m, CPU *c, HFrame *f, uint32_t ds, uint32_
                 /* in expanded memory: pages page.. follow each other in the frame */
                 size_t k = 0, pos = (size_t)page * 16384 + lo;
                 while (k < sizeof data && (int)(pos >> 14) < m->ems_handle_pages[hd]) {
-                    data[k++] = m->ems[(size_t)m->ems_handle_map[hd][pos >> 14] * 16384 + (pos & 16383)];
-                    pos++;
+                    size_t len = 16384 - (pos & 16383);
+                    if (len > sizeof data - k) len = sizeof data - k;
+                    memcpy(data + k, m->ems + (size_t)m->ems_handle_map[hd][pos >> 14] * 16384 + (pos & 16383), len);
+                    k += len; pos += len;
                 }
                 s->img = sprites_get(h->sprites, data, k, &s->key);
             } else {
@@ -1002,6 +1022,7 @@ void hires_breakpoint(Hires *h, Machine *m, CPU *c) {
     uint16_t sp = c->r[SP];
     h->ds = c->s[DS];
     m->cpu.sh_lo = ds; m->cpu.sh_len = 0x10000;
+    m->cpu.sh_tag = h->dtag; m->cpu.sh_fixed = 0x22DE >> 1;
     {
         int w = (int16_t)rw(mem, ds + 0x2583);
         h->vw = w >= 16 && w <= 320 ? w : 320;
@@ -1246,6 +1267,7 @@ static void promote(Hires *h, Machine *m) {
 }
 
 void hires_present(Hires *h, Machine *m, CPU *c) {
+    h->stamp++;
     HFrame *f = &h->fr[h->cur];
     uint32_t ss = (uint32_t)c->s[SS] << 4;
     uint16_t seg = rw(m->mem, ss + (uint16_t)(c->r[SP] + 6));
@@ -1305,7 +1327,11 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
         f->lox = h->lox; f->loy = h->loy;
         f->pox = h->pox; f->poy = h->poy;
         h->pend = h->cur;
-        for (int k = 0; k < 3; k++) if (k != h->pend && k != h->ready) { h->cur = k; break; }
+        int idle = worker_done(h->worker, 0);
+        for (int k = 0; k < 4; k++) if (k != h->pend && k != h->ready && (idle || k != h->job)) { h->cur = k; break; }
+        /* still busy with an older frame (a sky full of smoke): this one is
+         * drawn when it is asked for, or left out */
+        if (h->ahead_n && idle) start_job(h, m, h->pend);
     }
     f = &h->fr[h->cur];
     f->ne = f->nv = f->ni = f->ns = 0;
@@ -1321,6 +1347,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
 }
 
 void hires_present_done(Hires *h, Machine *m, CPU *c) {
+    h->stamp++;
     if (h->pw_rows && c->wt_map == h->pwmap) {
         c->wt_len = 0;
         int n = 0;
@@ -1358,7 +1385,7 @@ void hires_debug(Hires *h, Machine *m, FILE *out) {
 }
 
 /* ------------------------------------------------------------- drawing */
-typedef struct {
+struct Target {
     uint8_t *dst; int w, h;       /* target (palette indices) */
     int s;                        /* pixels per game pixel */
     float bot;
@@ -1371,7 +1398,7 @@ typedef struct {
     float vshift;
     /* where the pixels come from (SRC_*), or NULL */
     uint8_t *smap;
-} Target;
+};
 
 /* Source view (Ctrl+F3): where each pixel of the redrawn view comes from */
 enum {
@@ -1861,7 +1888,7 @@ static void draw_ground(Hires *h, const HFrame *f, const HItem *it, const Target
             if (mark) { h->kind1[gi] = 1; h->base1[gi] = col; }
             else {
                 t->dst[(size_t)r * t->w + x] = shade ? (uint8_t)(col + shade[ground_row(v - t->vshift)]) : col;
-                if (t->dst == h->hidx && h->bmask) h->bmask[(size_t)r * t->w + x] = h->pbuilt[it->first + c - 1];
+                if (t->dst && h->view[f - h->fr].bmask) h->view[f - h->fr].bmask[(size_t)r * t->w + x] = h->pbuilt[it->first + c - 1];
                 if (t->smap) t->smap[(size_t)r * t->w + x] = SRC_GROUND;
             }
         }
@@ -1951,7 +1978,7 @@ static void hold_strip(Hires *h, uint8_t *hidx, const uint8_t *hsrc, int HW, int
             /* the screen row where the scanline is hz - (j + 0.5) / n */
             float v = hz - (j + 0.5f) / n, R = (v - gm[3] * X - gm[5]) / gm[4];
             int r = (int)floorf(R * n);
-            if (r < 0 || r >= HH) { h->hold_cand[c] = 0xFFFF; continue; }
+            if (r < 0 || r >= HH) { h->hold_cand[c] = HOLD_KEPT; continue; }   /* outside the view: nothing to hold on to when it comes in */
             size_t i = (size_t)r * HW + x;
             int cur = hidx[i];
             /* the game's own pixels at once, and also kept ones (an
@@ -1989,6 +2016,27 @@ static float seg_line_dist(HVert p, HVert a, HVert b) {
 }
 
 /* draws all items of a frame into a target */
+static void sprite_band(void *v) {
+    const struct Band *b = v; const HFrame *f = b->f; const Target *t = b->t;
+    for (int i = b->from; i < b->to; i++) {
+        const HItem *it = &f->items[i];
+        if (it->col == 0xFF || b->h->skip[i]) continue;
+        sprites_draw_rows(b->h->sprites, &f->spr[it->first], t->dst, t->smap, SRC_SPRITE, t->w, t->h, t->s, b->y0, b->y1);
+    }
+}
+static void draw_sprites(Hires *h, const HFrame *f, const Target *t, int from, int to) {
+    float area = 0;   /* in game pixels, roughly */
+    for (int i = from; i < to; i++) if (f->items[i].col != 0xFF) { const Sprite *s = &f->spr[f->items[i].first]; float d = s->scale * 64.f; area += fminf(d * d, (float)(f->vw * f->vh)); }
+    int n = area > 8000.f && h->worker ? 3 : 1;
+    for (int k = 0; k < n; k++) {
+        struct Band *b = &h->band[k];
+        b->h = h; b->f = f; b->t = t; b->from = from; b->to = to; b->y0 = t->h * k / n; b->y1 = t->h * (k + 1) / n;
+        if (k && !b->w) b->w = worker_create(sprite_band, b);
+        if (k && b->w) worker_start(b->w);
+    }
+    sprite_band(&h->band[0]);
+    for (int k = 1; k < n; k++) if (h->band[k].w) worker_wait(h->band[k].w); else sprite_band(&h->band[k]);
+}
 static void draw_items(Hires *h, const HFrame *f, const Target *t, int mark, const int8_t *shade) {
     static uint8_t paired[MAX_ITEMS];
     memset(paired, 0, (size_t)f->ni);
@@ -2047,7 +2095,10 @@ static void draw_items(Hires *h, const HFrame *f, const Target *t, int mark, con
                 break;
             }
         } else if (it->type == IT_SPRITE) {
-            if (!mark && f->own_ok) sprites_draw(h->sprites, &f->spr[it->first], t->dst, t->smap, SRC_SPRITE, t->w, t->h, t->s);
+            int e = i + 1;   /* the pictures that follow each other */
+            while (e < f->ni && f->items[e].type == IT_SPRITE) e++;
+            if (!mark && f->own_ok) draw_sprites(h, f, t, i, e);
+            i = e - 1;
         } else {
             HVert v[32];
             int nv = it->n > 32 ? 32 : it->n;
@@ -2135,29 +2186,14 @@ static void light_row(const HFrame *f, int W, double y, float *glow, float *haze
     }
 }
 
-int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
-    if (!h || h->found <= 0 || h->ready < 0 || n < 2 || n > 8) return 0;
-    if (m->vmode != 0x13 || m->planar) return dbg_why("mode", m->vmode, m->planar);
-    const HFrame *f = &h->fr[h->ready];
-    if (m->time_us - f->time_us > 500000.0) return dbg_why("age", m->time_us - f->time_us, 0);
-    const int vh = f->vh, W = f->vw, sx = f->sx, sy = f->sy;
-    if (W < 16 || W > 320) return dbg_why("width", W, 0);
-    const uint8_t *src = f->buf, *vram = m->mem + 0xA0000;
-#define SCR(i) (((i) / W + sy) * 320 + (i) % W + sx)
-
-    /* the 3D view must take a fair part of the screen, and the screen must
-     * still show this frame or the one being copied (not the map or a menu) */
-    const HFrame *pf = h->pend >= 0 ? &h->fr[h->pend] : NULL;
-    const uint8_t *nxt = pf && pf->vw == W && pf->vh == vh && pf->sx == sx && pf->sy == sy ? pf->buf : src;
-    int same = 0, live = 0;
-    for (int i = 0; i < W * vh; i++)
-        if (f->vmask[i]) { same++; live += vram[SCR(i)] == src[i] || vram[SCR(i)] == nxt[i]; }
-    if (same < W * vh / 4) return dbg_why("same", same, W * vh);
-    if (live < same / 2) return dbg_why("live", live, same);
-    if (dbg_on()) fprintf(stderr, "[hires] ok serial %llu same %d\n", (unsigned long long)f->serial, same);
-
-    int HW = W * n, HH = vh * n;
-    if (h->hidx_serial == f->serial && h->hidx_n == n) goto screen;
+/* the redrawn view of frame number k at n times the resolution, in
+ * h->view[k]. It may run on the worker thread: it uses the frame and what
+ * belongs to this step in h, nothing the capture changes. */
+static void build_view(Hires *h, int k, int n, int hold) {
+    const HFrame *f = &h->fr[k];
+    HView *V = &h->view[k];
+    const int vh = f->vh, W = f->vw, HW = W * n, HH = vh * n;
+    const uint8_t *src = f->buf;
 
     memset(h->skip, 0, sizeof h->skip);
 
@@ -2270,30 +2306,34 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
      * (ground or sky) in the same row; if the row has none, from the row
      * below (ground) or above (sky) */
     uint8_t *unres = h->exp1; /* scratch */
+    /* any of the three rows round r has a shape in this column */
+    uint8_t col3[322]; col3[0] = col3[W + 1] = 0;
     for (int r = 0; r < vh; r++) {
+        const uint8_t *k0 = h->kind1 + (r > 0 ? r - 1 : r) * W, *k1 = h->kind1 + r * W, *k2 = h->kind1 + (r < vh - 1 ? r + 1 : r) * W;
+        for (int x = 0; x < W; x++) col3[x + 1] = k0[x] | k1[x] | k2[x];
         for (int x = 0; x < W; x++) {
-            int i = r * W + x, cov = 0;
-            for (int dy = -1; dy <= 1 && !cov; dy++)
-                for (int dx = -1; dx <= 1 && !cov; dx++) {
-                    int yy = r + dy, xx = x + dx;
-                    if (yy >= 0 && yy < vh && xx >= 0 && xx < W && h->kind1[yy * W + xx]) cov = 1;
-                }
+            int i = r * W + x, cov = (col3[x] | col3[x + 1] | col3[x + 2]) != 0;
             /* pixels a line or object routine drew are not background */
             if (f->lmask[i] && src[i] == f->lval[i]) cov = 1;
             h->other1[i] = (uint8_t)cov; /* temporarily: covered mask */
             h->cov1[i] = (uint8_t)cov;
         }
+        /* the nearest background pixel of the same kind to the left and to
+         * the right (at the same distance: the left one) */
+        int16_t right[320]; int near[2] = {-1, -1};
+        for (int x = W - 1; x >= 0; x--) {
+            int i = r * W + x, cls = f->gmask[i] != 0;
+            right[x] = (int16_t)near[cls];
+            if (!h->other1[i]) near[cls] = x;
+        }
+        near[0] = near[1] = -1;
         for (int x = 0; x < W; x++) {
-            int i = r * W + x;
+            int i = r * W + x, cls = f->gmask[i] != 0;
             unres[i] = 0;
-            if (!h->other1[i]) { h->bg1[i] = src[i]; continue; }
-            uint8_t cls = f->gmask[i];
-            int best = -1;
-            for (int d = 1; d < W && best < 0; d++) {
-                if (x - d >= 0 && !h->other1[i - d] && f->gmask[i - d] == cls) best = i - d;
-                else if (x + d < W && !h->other1[i + d] && f->gmask[i + d] == cls) best = i + d;
-            }
-            if (best >= 0) h->bg1[i] = src[best];
+            if (!h->other1[i]) { h->bg1[i] = src[i]; near[cls] = x; continue; }
+            int lx = near[cls], rx = right[x];
+            if (lx >= 0 && (rx < 0 || x - lx <= rx - x)) h->bg1[i] = src[r * W + lx];
+            else if (rx >= 0) h->bg1[i] = src[r * W + rx];
             else unres[i] = 1;
         }
     }
@@ -2478,21 +2518,15 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
 
     /* 5. redraw at n times the resolution */
     size_t need = (size_t)HW * HH;
-    if (h->hidx_size < need) {
-        free(h->hidx);
-        h->hidx = malloc(need);
-        free(h->hsrc);
-        h->hsrc = malloc(need);
-        free(h->dmask);
-        h->dmask = malloc(need);
-        free(h->bmask);
-        h->bmask = malloc(need);
-        if (!h->hidx || !h->hsrc || !h->dmask || !h->bmask) { free(h->hidx); free(h->hsrc); free(h->dmask); free(h->bmask); h->hidx = h->hsrc = h->dmask = h->bmask = NULL; h->hidx_size = 0; h->hidx_serial = 0; return 0; }
-        h->hidx_size = need;
+    if (V->size < need) {
+        free(V->hidx); free(V->hsrc); free(V->bmask);
+        V->hidx = malloc(need); V->hsrc = malloc(need); V->bmask = malloc(need);
+        V->size = need;
+        if (!V->hidx || !V->hsrc || !V->bmask) { free(V->hidx); free(V->hsrc); free(V->bmask); memset(V, 0, sizeof *V); return; }
     }
     for (int r = 0; r < HH; r++) {
         const uint8_t *b = h->bg1 + (r / n) * W, *k = h->bgk1 + (r / n) * W, *sk = h->sky1 + (r / n) * W, *cv = h->cov1 + (r / n) * W;
-        uint8_t *d = h->hidx + (size_t)r * HW, *ds = h->hsrc + (size_t)r * HW;
+        uint8_t *d = V->hidx + (size_t)r * HW, *ds = V->hsrc + (size_t)r * HW;
         float R = (r + 0.5f) / n;
         for (int x = 0; x < W; x++) {
             if (k[x] == BG_GAME) { memset(d + x * n, b[x], (size_t)n); memset(ds + x * n, cv[x] ? SRC_FILL : SRC_GAME, (size_t)n); continue; }
@@ -2504,21 +2538,21 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
             }
         }
     }
-    Target tn = {h->hidx, HW, HH, n, f->bot, f->gmask, precise ? h->bgk1 : NULL, dm, gvh, 0.f, h->hsrc};
-    memset(h->bmask, 0, need);
+    Target tn = {V->hidx, HW, HH, n, f->bot, f->gmask, precise ? h->bgk1 : NULL, dm, gvh, 0.f, V->hsrc};
+    memset(V->bmask, 0, need);
     draw_items(h, f, &tn, 0, shade);
     for (int r = 0; r < vh; r++)
         for (int x = 0; x < W; x++)
             if (h->other1[r * W + x])
                 for (int yy = 0; yy < n; yy++) {
-                    memset(h->hidx + (size_t)(r * n + yy) * HW + x * n, src[r * W + x], (size_t)n);
-                    memset(h->hsrc + (size_t)(r * n + yy) * HW + x * n, SRC_KEPT, (size_t)n);
+                    memset(V->hidx + (size_t)(r * n + yy) * HW + x * n, src[r * W + x], (size_t)n);
+                    memset(V->hsrc + (size_t)(r * n + yy) * HW + x * n, SRC_KEPT, (size_t)n);
                 }
     /* the strip below the horizon (upright only, where the precise
      * horizon is known) */
-    if (precise && f->gd_ok && m->hires_hold) hold_strip(h, h->hidx, h->hsrc, HW, HH, n, dm, gvh);
+    if (precise && f->gd_ok && hold) hold_strip(h, V->hidx, V->hsrc, HW, HH, n, dm, gvh);
     else h->hold_ok = 0;
-    h->hidx_serial = f->serial; h->hidx_n = n;
+    V->serial = f->serial; V->n = n;
     if (dbg_on()) {
         int no = 0, ns = 0, nl = 0, np = 0, nu = 0;
         for (int i = 0; i < W * vh; i++) no += h->other1[i];
@@ -2536,14 +2570,100 @@ int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
         fprintf(stderr, "[hires] frame %llu items %d edges %d lines %d skipped %d polys %d unconfirmed %d other %d gseg %04X\n",
                 (unsigned long long)f->serial, f->ni, f->ne, nl, ns, np, nu, no, f->gseg);
     }
+}
+static void build_job(void *v) {
+    Hires *h = v;
+    const HFrame *f = &h->fr[h->job];
+    if (f->vw >= 16 && f->vw <= 320 && h->job_n >= 2 && h->job_n <= 8) build_view(h, h->job, h->job_n, h->job_hold);
+}
 
-screen:;
+int hires_compose(Hires *h, Machine *m, int n, uint32_t *out) {
+    if (!h || h->found <= 0 || h->ready < 0 || n < 2 || n > 8) return 0;
+    if (m->vmode != 0x13 || m->planar) return dbg_why("mode", m->vmode, m->planar);
+    const HFrame *f = &h->fr[h->ready];
+    if (m->time_us - f->time_us > 500000.0) return dbg_why("age", m->time_us - f->time_us, 0);
+    const int vh = f->vh, W = f->vw, sx = f->sx, sy = f->sy;
+    if (W < 16 || W > 320) return dbg_why("width", W, 0);
+    const uint8_t *src = f->buf, *vram = m->mem + 0xA0000;
+#define SCR(i) (((i) / W + sy) * 320 + (i) % W + sx)
+
+    /* the 3D view must take a fair part of the screen, and the screen must
+     * still show this frame or the one being copied (not the map or a menu) */
+    const HFrame *pf = h->pend >= 0 ? &h->fr[h->pend] : NULL;
+    const uint8_t *nxt = pf && pf->vw == W && pf->vh == vh && pf->sx == sx && pf->sy == sy ? pf->buf : src;
+    int same = 0, live = 0;
+    for (int i = 0; i < W * vh; i++)
+        if (f->vmask[i]) { same++; live += vram[SCR(i)] == src[i] || vram[SCR(i)] == nxt[i]; }
+    if (same < W * vh / 4) return dbg_why("same", same, W * vh);
+    if (live < same / 2) return dbg_why("live", live, same);
+    if (dbg_on()) fprintf(stderr, "[hires] ok serial %llu same %d\n", (unsigned long long)f->serial, same);
+
+    int HW = W * n, HH = vh * n;
+    HView *V = &h->view[h->ready];
+    if (m->hires_keep && !h->worker && !h->ahead_n) h->worker = worker_create(build_job, h);
+    h->ahead_n = m->hires_keep ? n : 0;
+    if (h->worker && m->hires_keep) {
+        /* not drawn yet: wait a little, but never hold up the game for it.
+         * The last picture then stays until the next refresh; waiting here
+         * made the game fall behind, and to catch up it drew more frames,
+         * each waited for in turn: a hitch at every big explosion */
+        int busy = !worker_done(h->worker, 0), mine = h->job == h->ready;
+        if (!busy && (V->serial != f->serial || V->n != n)) { start_job(h, m, h->ready); busy = mine = 1; }
+        if (busy && mine) busy = !worker_done(h->worker, 3);
+        if ((busy && mine) || (busy && (V->serial != f->serial || V->n != n))) {
+            if (h->look.out == out && h->look.n == n && h->look.vw == W && h->look.vh == vh && m->time_us - h->kept_us < 150000.0) return 1;
+            worker_wait(h->worker);
+        }
+    }
+    if (V->serial != f->serial || V->n != n) { worker_wait(h->worker); build_view(h, h->ready, n, m->hires_hold); }
+    h->kept_us = m->time_us;
+    if (V->serial != f->serial) return 0;   /* no memory */
+
+    int dots_todo;
     /* 6. the screen: the redrawn view where the screen shows the 3D view,
      * the screen itself (cockpit) everywhere else. A pixel shows the 3D view
      * when it is part of the view (in this or the previous frame) and the
      * screen holds this frame or the next one there; anything the game draws
      * straight onto the screen (flak, the gunsight) is shown as it is, and
-     * where it has gone again the redrawn view shows. */
+     * where it has gone again the redrawn view shows.
+     *
+     * The app asks for the picture at every refresh of the monitor, two or
+     * more times per frame of the game. Only the rows where something
+     * changed are drawn again (hires_keep: the picture is still in out). */
+    uint8_t todo[200];
+    {
+        /* look: changes every pixel; the rest only the rows of the view */
+        int rows = 0, inview = 0, look = !m->hires_keep, view = 0;
+        uint8_t *mem = m->mem; uint32_t ds = h->ds ? data_seg(h) : 0;
+        struct Look l; struct Shown v;
+        memset(&l, 0, sizeof l); memset(&v, 0, sizeof v);
+        l.out = out; l.n = n; l.sources = m->hires_sources; l.light = light_mode; l.mask = m->dac_mask;
+        l.vw = W; l.vh = vh; l.sx = sx; l.sy = sy; l.cam = f->cam_ok;
+        if (ds && light_mode) { l.hh = mem[ds + h->rel->hour]; l.mm = mem[ds + h->rel->minute]; l.ss = mem[ds + h->rel->second] / 10; }
+        v.serial = f->serial; v.stamp = h->stamp; v.ready = h->ready; v.pend = h->pend;
+        v.dots = m->ground_dots; v.random = m->dots_random; v.spacing = m->dots_spacing; v.no_sea = m->dots_no_sea;
+        if (memcmp(&l, &h->look, sizeof l) || memcmp(h->made_pal, m->palette_rgba, sizeof h->made_pal)) look = 1;
+        if (memcmp(&v, &h->shown, sizeof v)) {
+            view = 1;
+            /* only a next frame that is ready but not yet copied to the
+             * screen (it waits for its refresh): nothing to see of it */
+            struct Shown o = h->shown; o.stamp = v.stamp; o.pend = v.pend;
+            if (!memcmp(&v, &o, sizeof v) && v.pend >= 0 && o.pend != h->shown.pend &&
+                !memcmp(h->made_vram, vram, sizeof h->made_vram)) { view = 0; v = h->shown; }
+        }
+        h->look = l; h->shown = v;
+        for (int Y = 0; Y < 200; Y++) {
+            int in = Y >= sy && Y < sy + vh;
+            todo[Y] = look || (view && in) || memcmp(h->made_vram + Y * 320, vram + Y * 320, 320);
+            if (todo[Y]) { rows++; inview += in; }
+        }
+        if (!rows) return 1;
+        /* the ground dots lie over the finished view: then all of it */
+        if (inview && m->ground_dots) memset(todo + sy, 1, (size_t)vh);
+        memcpy(h->made_pal, m->palette_rgba, sizeof h->made_pal);
+        memcpy(h->made_vram, vram, sizeof h->made_vram);
+        dots_todo = inview;
+    }
     const uint32_t *pal = m->palette_rgba;
     uint8_t mask = m->dac_mask;
     const size_t OW = (size_t)320 * n;
@@ -2551,7 +2671,13 @@ screen:;
      * ini says so, nor built-up ground) */
     int dots = m->ground_dots && h->dots_ok && f->cam_ok;
     uint8_t water[256];
-    if (dots) {
+    if (dots && h->dmask_size < (size_t)HW * HH) {
+        free(h->dmask);
+        h->dmask = malloc((size_t)HW * HH);
+        h->dmask_size = h->dmask ? (size_t)HW * HH : 0;
+        if (!h->dmask) dots = 0;
+    }
+    if (dots && dots_todo) {
         memset(h->dmask, 0, (size_t)HW * HH);
         for (int i = 0; i < 256; i++) {
             uint32_t c = pal[i & mask];
@@ -2566,9 +2692,13 @@ screen:;
     }
     int light = f->cam_ok && h->dots_ok && h->ds && light_begin(m, m->mem[data_seg(h) + h->rel->hour], m->mem[data_seg(h) + h->rel->minute], m->mem[data_seg(h) + h->rel->second]);
     static float lg[2][321], lz[2][321]; static int lgi[8][321], lzi[8][321]; const uint32_t *ltab[256] = {0}; uint32_t cock[256];
-    if (light) { for (int i = 0; i < 256; i++) cock[i] = i >= L_SKY0 && i <= L_LAND1 ? *light_table(m, i) : light_cockpit(pal[i & mask]);   /* sky and ground in the gunsight's glass too */ light_row(f, W, 0, lg[1], lz[1]); }
+    if (light) { for (int i = 0; i < 256; i++) cock[i] = i >= L_SKY0 && i <= L_LAND1 ? *light_table(m, i) : light_cockpit(pal[i & mask]);   /* sky and ground in the gunsight's glass too */ }
+    int lrow = -1;   /* the row whose lower corners lg[1], lz[1] hold */
     for (int Y = 0; Y < 200; Y++) {
+        if (!todo[Y]) continue;
         if (light && Y >= sy && Y < sy + vh) {
+            if (lrow != Y - sy - 1 || Y == sy) light_row(f, W, Y - sy, lg[1], lz[1]);
+            lrow = Y - sy;
             memcpy(lg[0], lg[1], sizeof lg[0]); memcpy(lz[0], lz[1], sizeof lz[0]);
             light_row(f, W, Y - sy + 1, lg[1], lz[1]);
             for (int yy = 0; yy < n; yy++) for (int x = 0; x <= W; x++) {
@@ -2586,10 +2716,10 @@ screen:;
             int view = inside && !h->island[i3] && (h->vacc[i3] || (!NONVIEW(h, i3) && f->vmask[i3]));
             if (view && (v == src[i3] || v == nxt[i3])) {
                 for (int yy = 0; yy < n; yy++) {
-                    const uint8_t *hi = h->hidx + (size_t)(y * n + yy) * HW + x * n;
+                    const uint8_t *hi = V->hidx + (size_t)(y * n + yy) * HW + x * n;
                     uint32_t *oo = o + (size_t)yy * OW;
                     if (light) {
-                        const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
+                        const uint8_t *hs = V->hsrc + (size_t)(y * n + yy) * HW + x * n;
                         const int *g = &lgi[yy][x], *z = &lzi[yy][x];   /* 16.16 along this row */
                         int gs = (g[1] - g[0]) / n, zs = (z[1] - z[0]) / n, gv = g[0] + gs / 2 + 0x8000, zv = z[0] + zs / 2 + 0x8000;
                         for (int xx = 0; xx < n; xx++, gv += gs, zv += zs) {
@@ -2602,10 +2732,10 @@ screen:;
                     } else
                     for (int xx = 0; xx < n; xx++) oo[xx] = pal[hi[xx] & mask];
                     if (dots) {
-                        const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
+                        const uint8_t *hs = V->hsrc + (size_t)(y * n + yy) * HW + x * n;
                         uint8_t *dm = h->dmask + (size_t)(y * n + yy) * HW + x * n;
                         int gpx = f->gok && f->gmask[i3] && src[i3] == f->gval[i3];
-                        const uint8_t *bm = h->bmask + (size_t)(y * n + yy) * HW + x * n;
+                        const uint8_t *bm = V->bmask + (size_t)(y * n + yy) * HW + x * n;
                         for (int xx = 0; xx < n; xx++) {
                             int s = hs[xx];
                             if (bm[xx] && s == SRC_GROUND) { dm[xx] = 0; continue; }
@@ -2614,7 +2744,7 @@ screen:;
                     }
                     if (m->hires_sources) {
                         /* source view: half the picture, half the colour of the source */
-                        const uint8_t *hs = h->hsrc + (size_t)(y * n + yy) * HW + x * n;
+                        const uint8_t *hs = V->hsrc + (size_t)(y * n + yy) * HW + x * n;
                         for (int xx = 0; xx < n; xx++) {
                             if (hs[xx] == SRC_GAME) continue;
                             const uint8_t *c = SRC_RGB[hs[xx] <= SRC_SPRITE ? hs[xx] : 0];
@@ -2632,7 +2762,7 @@ screen:;
             }
         }
     }
-    if (dots) draw_dots(f, n, light, !m->dots_random, m->dots_spacing, out + (size_t)sy * n * OW + (size_t)sx * n, (int)OW, HW, HH, h->dmask);
+    if (dots && dots_todo) draw_dots(f, n, light, !m->dots_random, m->dots_spacing, out + (size_t)sy * n * OW + (size_t)sx * n, (int)OW, HW, HH, h->dmask);
 #undef SCR
     return 1;
 }

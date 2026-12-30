@@ -7,6 +7,7 @@
  * e.g. SWOTL V A 5 Y N Y 16: V = VGA, A = AdLib (S = Sound Blaster,
  * I = PC speaker, N = none), ground detail 1-5, joystick Y/N, advanced flight controls Y/N. */
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 #include "game.h"
 #include "machine.h"
@@ -104,7 +105,62 @@ static int sig_match(const uint8_t *p, const uint8_t *sig, const uint8_t *any, s
     return 1;
 }
 
+/* The rudder glides. The game moves the rudder to where the keys put it in
+ * steps of 2 (full is 12), at most ten per second, and turns the nose of the
+ * aircraft along with it (the slip: up to 2.5 degrees beside the way it
+ * flies). At the ten or fifteen frames per second of its day that was a step
+ * per frame; at 48 or 60 the view stands still for four frames and jumps in
+ * the fifth, against the turn when the rudder is let go. Here the nose goes
+ * from one step to the next in the time between them. The turn itself, and
+ * with it the flight, stays the game's.
+ *
+ * The code, in the flight overlay (AX or CX = the heading with the slip):
+ *   A3 count  83 3E rudder 00 7C 7F ...
+ *   03 87 heading  89 87 nose  8B 46 8A 99 B9 30 00     rudder to one side
+ *   8B 8F heading  2B C8  89 8F nose  8B 46 8A 99 ...   to the other
+ * The two stores to "nose" become traps. */
+static struct { uint32_t at[2]; uint16_t nose, heading, count, rudder; double time_us, from, now, per; int step, n; } rud;
+static uint16_t mw(const Machine *m, uint32_t a) { return (uint16_t)(m->mem[a] | m->mem[a + 1] << 8); }
+
+static void rudder_scan(Machine *m) {
+    static const uint8_t a[] = {0x8B, 0x46, 0x8A, 0x99, 0xB9, 0x30, 0x00, 0xF7, 0xF9};
+    const uint8_t *q = m->mem;
+    if (rud.at[0] && q[rud.at[0]] == 0xF1 && q[rud.at[0] + 1] == 0xE0 && q[rud.at[1]] == 0xF1 && q[rud.at[1] + 1] == 0xE1) return;
+    rud.at[0] = rud.at[1] = 0;
+    if (!machine_in_3d(m)) return;
+    for (uint32_t i = 0x600; i < 0x9FF00; i++) {
+        if (q[i] != 0x8B || memcmp(q + i, a, sizeof a) || q[i - 8] != 0x03 || q[i - 7] != 0x87 || q[i - 4] != 0x89 || q[i - 3] != 0x87) continue;
+        uint32_t o = i + 0x9F, k = i - 0x51;   /* the other side; the count and the rudder */
+        if (memcmp(q + o, a, sizeof a) || q[o - 10] != 0x8B || q[o - 9] != 0x8F || q[o - 6] != 0x2B || q[o - 5] != 0xC8 || q[o - 4] != 0x89 || q[o - 3] != 0x8F) continue;
+        if (q[k] != 0xA3 || q[k + 3] != 0x83 || q[k + 4] != 0x3E || q[k + 7] != 0x00 || q[k + 8] != 0x7C) continue;
+        rud.heading = mw(m, i - 6); rud.nose = mw(m, i - 2);
+        rud.count = mw(m, k + 1); rud.rudder = mw(m, k + 5);
+        if (mw(m, o - 8) != rud.heading || mw(m, o - 2) != rud.nose) continue;
+        rud.at[0] = i - 4; rud.at[1] = o - 4; rud.time_us = 0;
+        for (int s = 0; s < 2; s++) { uint8_t *p = m->mem + rud.at[s]; p[0] = 0xF1; p[1] = (uint8_t)(0xE0 + s); p[2] = p[3] = 0x90; }
+        return;
+    }
+}
+
+static void trap(Machine *m, int n) {
+    if (n > 1) return;
+    CPU *c = &m->cpu;
+    uint32_t ds = (uint32_t)c->s[DS] << 4;
+    uint16_t bx = CPU_W(c, BX), head = mw(m, ds + (uint16_t)(bx + rud.heading)), nose = CPU_W(c, n ? CX : AX);
+    int r = (int16_t)mw(m, ds + rud.rudder), left = mw(m, ds + rud.count);
+    double now = machine_clock(m) * 1e6;
+    if (now - rud.time_us > 300000 || now < rud.time_us) { rud.now = rud.from = r; rud.step = r; rud.n = 0; }
+    rud.time_us = now;
+    if (r != rud.step) { rud.from = rud.now; rud.step = r; rud.n = left + 1; }   /* left: frames until the next step */
+    rud.now = rud.n > 0 && left < rud.n ? rud.from + (r - rud.from) * (double)(rud.n - left) / rud.n : r;
+    if (r) rud.per = (double)(int16_t)(nose - head) / r;    /* the slip per unit of rudder, at this speed */
+    nose = (uint16_t)(head + (int)lrint(rud.per * rud.now));
+    uint32_t a = ds + (uint16_t)(bx + rud.nose);
+    m->mem[a] = (uint8_t)nose; m->mem[a + 1] = (uint8_t)(nose >> 8);
+}
+
 static void scan(Machine *m) {
+    rudder_scan(m);
     uint32_t w = m->cpu.watch_lin;
     if (w && sig_match(m->mem + w, present_sig, present_any, sizeof present_sig)) return;
     m->cpu.watch_lin = 0;
@@ -144,22 +200,37 @@ static int throttle(Machine *m) {
     return m->mem[ds + rel[r].thr + 1 + plane * 8];
 }
 
-/* the high-resolution 3D view (hires.c) on the core's GameView hooks */
-static void *v_create(void) { return hires_create(); }
-static void v_destroy(void *v) { hires_destroy(v); }
-static int v_scan(void *v, Machine *m, int in_3d) { return hires_scan(v, m, in_3d); }
-static void v_detach(void *v, Machine *m) { hires_detach(v, m); }
-static void v_present(void *v, Machine *m, CPU *c) { hires_present(v, m, c); }
-static void v_present_done(void *v, Machine *m, CPU *c) { hires_present_done(v, m, c); }
-static void v_breakpoint(void *v, Machine *m, CPU *c) { hires_breakpoint(v, m, c); }
-static void v_data_write(void *v, Machine *m, CPU *c, uint32_t a) { hires_data_write(v, m, c, a); }
-static int v_compose(void *v, Machine *m, int n, uint32_t *out) { return hires_compose(v, m, n, out); }
-static void v_debug(void *v, Machine *m, FILE *out) { hires_debug(v, m, out); }
-static const char *v_state(void *v) { return hires_state(v); }
+/* the high-resolution 3D view on the core's GameView hooks: hires.c, or the
+ * same for processors with SSE4.1 (hires_sse41.c) */
+Hires *hires_create_sse41(void);
+void hires_destroy_sse41(Hires *v);
+int hires_scan_sse41(Hires *v, Machine *m, int in_3d);
+void hires_detach_sse41(Hires *v, Machine *m);
+void hires_present_sse41(Hires *v, Machine *m, CPU *c);
+void hires_present_done_sse41(Hires *v, Machine *m, CPU *c);
+void hires_breakpoint_sse41(Hires *v, Machine *m, CPU *c);
+int hires_compose_sse41(Hires *v, Machine *m, int n, uint32_t *out);
+void hires_debug_sse41(Hires *v, Machine *m, FILE *out);
+const char *hires_state_sse41(Hires *v);
+static int sse41(void) {
+    static int on = -1;
+    if (on < 0) { __builtin_cpu_init(); on = __builtin_cpu_supports("sse4.1") != 0 && !getenv("SWOTL_NO_SSE41"); }
+    return on;
+}
+static void *v_create(void) { return sse41() ? hires_create_sse41() : hires_create(); }
+static void v_destroy(void *v) { if (sse41()) hires_destroy_sse41(v); else hires_destroy(v); }
+static int v_scan(void *v, Machine *m, int in_3d) { return sse41() ? hires_scan_sse41(v, m, in_3d) : hires_scan(v, m, in_3d); }
+static void v_detach(void *v, Machine *m) { if (sse41()) hires_detach_sse41(v, m); else hires_detach(v, m); }
+static void v_present(void *v, Machine *m, CPU *c) { if (sse41()) hires_present_sse41(v, m, c); else hires_present(v, m, c); }
+static void v_present_done(void *v, Machine *m, CPU *c) { if (sse41()) hires_present_done_sse41(v, m, c); else hires_present_done(v, m, c); }
+static void v_breakpoint(void *v, Machine *m, CPU *c) { if (sse41()) hires_breakpoint_sse41(v, m, c); else hires_breakpoint(v, m, c); }
+static int v_compose(void *v, Machine *m, int n, uint32_t *out) { return sse41() ? hires_compose_sse41(v, m, n, out) : hires_compose(v, m, n, out); }
+static void v_debug(void *v, Machine *m, FILE *out) { if (sse41()) hires_debug_sse41(v, m, out); else hires_debug(v, m, out); }
+static const char *v_state(void *v) { return sse41() ? hires_state_sse41(v) : hires_state(v); }
 
 static const GameView swotl_view = {
     v_create, v_destroy, v_scan, v_detach, v_present, v_present_done,
-    v_breakpoint, v_data_write, v_compose, v_debug, v_state,
+    v_breakpoint, NULL, v_compose, v_debug, v_state,
 };
 
 const GameInfo GAME = {
@@ -186,8 +257,8 @@ const GameInfo GAME = {
     .mips_help = "; Emulated CPU speed in million instructions per second (Ctrl+F11 / Ctrl+F12\n"
                  "; adjust it and save it here). About 20 is a fast 486. Higher gives a\n"
                  "; smoother 3D view, not a faster game. The speed is lowered automatically\n"
-                 "; when your PC cannot keep up. Default: 60, enough for 60 frames per second\n"
-                 "; at detail=5\n",
+                 "; when your PC cannot keep up, and raised up to 1.5 times this in a busy sky\n"
+                 "; when it can. Default: 60, enough for 60 frames per second at detail=5\n",
     .default_fps = 60,
     .fps_by_clock = 1,
     .fps_help = "; Frames per second in the flight view. SWOTL moves by the clock: the frame\n"
@@ -198,6 +269,7 @@ const GameInfo GAME = {
                 "; one frame per refresh on a 60 Hz monitor, two on 120 Hz. 0 = as many as\n"
                 "; the CPU allows\n",
     .throttle = throttle,
+    .trap = trap,
     .view = &swotl_view,
     .view_help = "; hires (experimental): draw the 3D view (ground, roads, buildings,\n"
                  "; aircraft) at a\n"
