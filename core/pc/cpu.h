@@ -119,6 +119,11 @@ struct CPU {
     uint32_t rd_last;
     uint32_t sh_lo, sh_len;
     void (*sh_hook)(void *host, CPU *c, uint32_t a);
+    /* the usual case without the call: with sh_tag set (a value per word of
+     * the region) a word written takes the tag of the word read last, 0 if
+     * that was outside the region. The tags of the four words from word
+     * sh_fixed on are the host's: the game's writes leave them. */
+    uint32_t *sh_tag; uint32_t sh_fixed;
 };
 
 /* the 16-bit and 8-bit registers, readable and writable (lvalues) */

@@ -29,12 +29,18 @@ typedef struct {
 } Sprite;
 
 SpriteCache *sprites_create(void);
+/* fn(ctx) is called before a picture is taken out of the full cache: when
+ * another thread draws from it, wait for that there */
+void sprites_on_evict(SpriteCache *c, void (*fn)(void *ctx), void *ctx);
 void sprites_destroy(SpriteCache *c);
 /* the picture whose data starts at d (at most n bytes); -1 = not valid */
 int sprites_get(SpriteCache *c, const uint8_t *d, size_t n, uint32_t *key);
 /* draw into a picture of W x H pixels, n per game pixel; src, if not NULL,
  * gets the value mark where a pixel is drawn */
 void sprites_draw(SpriteCache *c, const Sprite *s, uint8_t *px, uint8_t *src, uint8_t mark, int W, int H, int n);
+/* the same, only the rows y0 <= y < y1: bands of one picture can be drawn on
+ * several threads */
+void sprites_draw_rows(SpriteCache *c, const Sprite *s, uint8_t *px, uint8_t *src, uint8_t mark, int W, int H, int n, int y0, int y1);
 /* the same into a map of 16-bit values: base | colour */
 void sprites_draw_map(SpriteCache *c, const Sprite *s, uint16_t *map, uint16_t base, int W, int H, int n);
 #endif
