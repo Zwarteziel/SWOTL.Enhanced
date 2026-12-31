@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include "cpu.h"
 #include "config.h"
+#include "menu.h"
 
 struct Machine;
 
@@ -79,6 +80,10 @@ typedef struct GameInfo {
      * NULL = none */
     double mips_before;
     const char *mips_since;
+    /* the same for a setting of the game's own: called once when the ini file
+     * was written by another version, before it is written again; from = that
+     * version, 1.2.3 as 1002003, 0 = not known. NULL = none */
+    void (*ini_older)(int from);
     /* default frame_rate=: frames per second held in the 3D view (the CPU
      * runs up to 3x faster in heavy scenes and waits in light ones), so a
      * game that runs per frame keeps its speed when the screen gets busy;
@@ -90,6 +95,12 @@ typedef struct GameInfo {
      * (not only one within 12% of frame_rate), and Ctrl+F11/F12 keep
      * adjusting the CPU speed */
     int fps_by_clock;
+    /* 1 = also a game that runs per frame gets its frames on the screen at
+     * even refreshes (with frame_pacing=on): a frame that took a little longer
+     * than the others does not shift by a refresh. The frame rate stays the
+     * same; a frame may be shown up to one refresh later. Games with
+     * fps_by_clock always have this */
+    int even_frames;
     /* 1 = the game waits for the vertical retrace once per frame (as many
      * action games do): frame_rate then sets the emulated monitor's refresh
      * rate instead of holding the frame-present routine, and the CPU sleeps
@@ -143,6 +154,10 @@ typedef struct GameInfo {
     /* monitor=auto: 1 = EGA monitor, 0 = VGA monitor, asked for every frame
      * (e.g. VGA once the game has set VGA colours); NULL = ega_monitor */
     int (*monitor_ega)(struct Machine *m);
+    /* the characters of the DOS text screens: 16 = VGA (9 x 16, a picture of
+     * 720 x 400), 14 = EGA (8 x 14, 640 x 350), 8 = CGA (8 x 8, 640 x 200);
+     * 0 = those of the monitor the game is mostly played with */
+    int text_lines;
     /* game-specific lines of the [game] section of the ini file */
     void (*ini_write)(FILE *f, const Config *c);
     /* a key of the ini file the core does not know (any section but the
@@ -299,6 +314,32 @@ typedef struct GameInfo {
      * that a busy moment in the main thread cannot interrupt it; NULL = none */
     const struct GameAudio *audio;
     const char *view_help;              /* ini comment lines for hires= (with "; ") */
+
+    /* the settings menu (host/menu.h, Ctrl+M): the game's own settings, ended
+     * by an empty item; NULL = only those of the core.
+     * menu_changed: a setting was changed in the menu; the new value has been
+     *   read (ini_read) and the game is held. For what else has to happen, such
+     *   as colours to be set again. NULL = nothing.
+     * menu_theme: the colours a new player gets: "amber" (NULL), "green",
+     *   "white", "ice" or "custom".
+     * menu_custom: the game's own colours for "custom", which the player can
+     *   change: "window=#102030 title=yellow ..." (the names of custom_... in
+     *   the ini file, without custom_); what is left out is as amber. */
+    const MenuItem *menu;
+    void (*menu_changed)(struct Machine *m, const char *section, const char *key);
+    const char *menu_theme, *menu_custom;
+    /* what a button of the gamepad or joystick can do in this game, for the
+     * menu: "O=Engine on/off|joy1=Fire|ALT+P=Pause ..." (values as in
+     * [gamepad]); NULL = a short general list */
+    const char *menu_actions;
+    /* a few words after a setting with this value, e.g. "ROM: found", at most
+     * 22 characters; asked for when the menu opens and when the value changes.
+     * NULL = nothing to say */
+    const char *(*menu_note)(const char *section, const char *key, const char *value);
+    /* an analog rudder (axis_rudder, or triggers set to RUDDER), -1 left to 1
+     * right, for a game that has no rudder keys as SWOTL's (F5 to F9): 1 =
+     * done. NULL = the core presses those keys */
+    int (*rudder)(struct Machine *m, float r);
 } GameInfo;
 
 /* GameInfo.pad_style */

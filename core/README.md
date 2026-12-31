@@ -22,12 +22,14 @@ The core grew out of the [Lucasfilm WW2 Air Combat core](https://github.com/Zwar
   - `crt_gl.c`: OpenGL presentation with the CRT shaders of DOSBox Staging 0.83, for a VGA monitor (double scan) and an EGA monitor (single scan, EGA colours).
   - `recorder.c`: diagnostic AVI recording.
   - `config.h`: the settings from the ini file.
+  - `menu.c`: the settings menu (Ctrl+M, or both sticks of a gamepad pressed in): a DOS text screen over the held game, with the settings of the ini file on tabs. See "The settings menu".
 - `pc/`: the emulated PC.
   - `cpu.h`: the processor for the rest of the core, one interface for two interpreters. A game chooses one when it is built (see "Building a game"); code outside the interpreters reads and writes registers with `CPU_W`, `CPU_BL` and `CPU_BH`, which work with both.
   - `cpu86.c`: 8086/80186/80286 real-mode interpreter. `GameInfo.cpu_model` chooses `CPU_286` (the default) or `CPU_8086`, the 8088/8086 of an XT: no 186/286 instructions (their opcodes do what they do on an 8086), 0Fh is POP CS, PUSH SP pushes the new SP, PUSHF sets flag bits 12-15, shift counts are not masked, a divide error returns after the instruction, AAA/AAS adjust AL and AH separately, and the undocumented SETMO. As a 286 it raises #UD for invalid forms.
   - `cpu386.c`: 80386 real-mode interpreter (from BloodNet and Shadow Sorcerer Enhanced): 32-bit registers and operands (66h, 67h), FS/GS, the 0Fh instructions of the 386, a small x87 subset.
   - `machine.c`: timing per instruction, PIC, PIT, keyboard with typematic repeat, CGA (mode 4/5), EGA and VGA (planar and mode 13h), OPL2 (Nuked-OPL3), joystick port, mouse. When a game switches them on: the OPL3's second bank, an MPU-401 (UART mode and the "want to send data" of intelligent mode; commands keep being acknowledged in UART mode, as BloodNet's drivers wait for that), the DMA controller and a Sound Blaster Pro (DSP 3.02, 8-bit DMA), from BloodNet and Shadow Sorcerer Enhanced. All sound is made in step with the emulation: the MIDI synthesizer, the Sound Blaster and the game's own sound a block at a time, the OPL and the speaker a frame at a time. The vertical retrace can run at a game's frame rate (`GameInfo.frame_by_retrace`), with the CPU sleeping through the wait.
   - `hle.c`: BIOS and DOS services implemented on the host; all time the program sees comes from one emulated clock (its local time worked out once per emulated second). DOS 5 with drive C: (the game folder, optionally with an overlay folder on top that takes every write, as GOG's cloud saves), EXEC (programs that start other programs, nested, with their own memory, files and exit codes), resident programs, the default FCBs, extended open (6Ch) and truename (60h); the mouse driver with event handlers (INT 33h/0Ch and 14h); MSCDEX for a CD image as drive D: (DOS drives, EXEC and MSCDEX from Shadow Sorcerer and BloodNet Enhanced).
+  - `text_fonts.inc`: the characters of the DOS text screens (code page 437) of a VGA (9 x 16, a picture of 720 x 400), EGA (8 x 14, 640 x 350) and CGA card (8 x 8, 640 x 200), made by `tools/make_text_fonts.py`. Which one follows from the monitor of the game; `GameInfo.text_lines` (16, 14 or 8) chooses another.
   - `ems.c`: expanded memory (LIM EMS 4.0, 8 MB, page frame at E000h), from BloodNet Enhanced.
   - `sprites.c`: the scaled and turned pictures (aircraft, smoke, explosions) of the Lucasfilm flight simulators at a higher resolution: reads the PAC picture format, enlarges four times with EPX/Scale2x and draws at any size, angle and place (`sprites_get`, `sprites_draw`, `sprites_draw_map`; global `hires_aircraft`, the games' ini setting: 0 = off, 1 = without the smoothing, 2 = with). The game's profile says which picture goes where. `sprites_draw_rows` draws a band of the rows, so that several threads can share a large picture. From SWOTL Enhanced.
   - `worker.c`: a thread beside that of the emulation, for work a profile can do ahead, such as the next high-resolution view (`worker_start`, `worker_done`, `worker_wait`). From SWOTL Enhanced.
@@ -65,6 +67,29 @@ The profile also sees what the game does: `program_loaded` (each program as it i
 Games that move by the clock (`fps_by_clock`) show their frames at even refreshes of the monitor, whatever the work each took (`machine_set_show_lock`), and get up to 1.5 times the CPU speed of the ini file in busy scenes when the PC can manage it (`machine_set_speed`). `Machine.hires_keep` tells the high-resolution view that its picture is kept between two calls, so that only what changed needs to be drawn. A build with `-DCORE_DIAG_TIMING` writes `timing-summary.log`: where the time of each refresh goes, every ten seconds of flight.
 
 The rule: a game never changes anything in `core/`. When a game needs something the core does not offer, the core gets a new hook, for all games.
+
+## The settings menu
+
+The menu (`host/menu.c`, `host/menu.h`) is there for every game that uses the core. The settings that the core carries out itself, such as the shader, the volume and the dead zone, are listed in `host/menu.c`. A game lists its own in its own repository, in a table named in `GameInfo.menu`, one `MenuItem` per setting: tab, section and key of the ini file, name, choices or range, and a short explanation.
+
+```
+const MenuItem kots_menu[] = {
+    {"Gameplay", "game", "engine_damage", "Engine damage", MENU_ONOFF, .help = "A hit can damage an engine."},
+    {"Gameplay", "game", "gyro_strength", "Gyroscope strength", NULL, 0, 300, 10, "%", .help = "100 is normal."},
+    {0}
+};
+```
+
+- The values and defaults are not in the table. They come from what `ini_write` writes, and a new value goes to `ini_read`, as from the ini file. It is carried out at once and saved when the menu closes. Settings that only work after a restart have `MENU_RESTART`.
+- `GameInfo.menu_changed` is called after a change, for a game that has more to do than read the value.
+- The page Controller and the page Joystick, behind the tab Input, set the buttons and axes. `GameInfo.menu_actions` names what a button can do in the game (`"O=Engine on/off|joy1=Fire"`), so that the player sees that and not the key.
+- `GameInfo.menu_note` can add a few words to a setting, such as `ROM: found`.
+- A tab with a new name becomes a tab of the game's own, between Gameplay and System.
+- The items of a game come after those of the core on the same tab; `.after = "hires"` puts one directly under the line with that key.
+- A small block before a line means that its value is not the default, `*` after it that a change works after a restart; the panel on the right says so.
+- An item with the section and key of one of the core's takes its place; with `MENU_HIDE` it only leaves that one out.
+- Colours: amber (the default), green, white, ice and custom. `GameInfo.menu_theme` chooses another default, `GameInfo.menu_custom` sets the game's own custom colours. The player changes them in the menu or in `[menu]` of the ini file.
+- With the environment variable `LWAC_MENU_CHECK` set, the program says at the start which text does not fit or which key is not in the ini file. `tests/menu.c` tries the menu with random keys and clicks.
 
 ## Building a game
 
@@ -120,6 +145,6 @@ Before a change goes in, the regression tests of all games that use the core sho
 
 ## Licence
 
-GPL-3.0-or-later, (c) Zwarteziel. Third-party parts: Nuked-OPL3 (LGPL-2.1-or-later, `third_party/`), Nuked-SC55 (GPL-2.0-or-later, `third_party/nuked-sc55/`), stb_vorbis (public domain, `third_party/stb_vorbis.c`), dr_mp3 0.7.4 (public domain or MIT-0, `third_party/dr_mp3.h`), shaders from DOSBox Staging 0.83 (MIT, `third_party/dosbox-staging-shaders/`). Linked in when a game asks for them: Munt's libmt32emu (LGPL-2.1-or-later) and libxmp (MIT).
+GPL-3.0-or-later, (c) Zwarteziel. Third-party parts: Nuked-OPL3 (LGPL-2.1-or-later, `third_party/`), Nuked-SC55 (GPL-2.0-or-later, `third_party/nuked-sc55/`), stb_vorbis (public domain, `third_party/stb_vorbis.c`), dr_mp3 0.7.4 (public domain or MIT-0, `third_party/dr_mp3.h`), shaders from DOSBox Staging 0.83 (MIT, `third_party/dosbox-staging-shaders/`), the characters of the text screens from the Ultimate Oldschool PC Font Pack by VileR (https://int10h.org/oldschool-pc-fonts/, CC BY-SA 4.0, `pc/text_fonts.inc`, `third_party/LICENSE.oldschool-pc-fonts`). Linked in when a game asks for them: Munt's libmt32emu (LGPL-2.1-or-later) and libxmp (MIT).
 
 The games themselves are (c) their publishers and are not included.

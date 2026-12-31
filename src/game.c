@@ -15,6 +15,7 @@
 #include "light.h"
 #include "host.h"
 #include "sprites.h"
+#include "swotl_menu.h"
 #include "icon.inc"
 
 static void defaults(Config *c) { c->detail = 5; c->advanced = 0; }
@@ -249,6 +250,9 @@ const GameInfo GAME = {
     .build_args = build_args,
     .dos_setup = dos_setup,
     .key_note = key_note,
+    .menu = swotl_menu,
+    .menu_custom = swotl_menu_custom,
+    .menu_actions = swotl_menu_actions,
     .key = key,
     .joy_autocal = 1,
     .scan = scan,

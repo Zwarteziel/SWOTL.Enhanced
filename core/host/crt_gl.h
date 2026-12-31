@@ -39,6 +39,9 @@ const char *crtgl_frame(CrtGL *g, const uint32_t *rgba, int w, int h, int hires,
                         int scale_mode, int aspect, int integer_only, SDL_FRect *dst);
 /* Draws an RGBA overlay (with alpha) at window pixel x,y, scaled up. */
 void crtgl_overlay(CrtGL *g, const uint32_t *rgba, int w, int h, int x, int y, int scale);
+/* The same into a rectangle of dw x dh window pixels; smooth = 1: not a whole
+ * scale, so soft edges between sharp pixels. */
+void crtgl_overlay_to(CrtGL *g, const uint32_t *rgba, int w, int h, int x, int y, int dw, int dh, int smooth);
 void crtgl_output_size(CrtGL *g, int *w, int *h);
 /* Reads the window back (RGBA, top row first) before crtgl_swap; for tests. */
 void crtgl_read(CrtGL *g, uint8_t *rgba, int w, int h);

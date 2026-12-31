@@ -144,10 +144,10 @@ int main(int argc, char **argv) {
         host_cfg = c;   /* what host_config() gives the game profile */
         GAME.start(m, &c);
     }
-    Ev ev[512]; int nev = 0;
+    static Ev ev[8192]; int nev = 0;
     FILE *sf = fopen(argv[3], "r");
     char line[256];
-    while (sf && fgets(line, sizeof line, sf) && nev < 512) {
+    while (sf && fgets(line, sizeof line, sf) && nev < 8192) {
         if (line[0] == '#' || line[0] == '\n') continue;
         Ev *e = &ev[nev];
         e->arg[0] = 0;

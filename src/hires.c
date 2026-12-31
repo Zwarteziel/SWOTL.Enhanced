@@ -637,9 +637,14 @@ static void line_shift(Hires *h) {
  * enough. Where the cockpit happens to have the colour of the 3D frame (a
  * black instrument over a black runway line), the pixel looks like view:
  * such pixels form small islands that the present routine never writes,
- * cut off from the rest of the view; they are left to the cockpit. */
+ * cut off from the rest of the view; they are left to the cockpit. The glass
+ * of a gunsight and a corner beyond a strut are cut off too, and the present
+ * routine writes them only when something in them changes. But they agree in
+ * more than one colour (sky and land, or two shades of land), which does not
+ * happen by chance. */
 #define NONVIEW(h, i) ((h)->ndiff[i] > (h)->nsame[i] / 4 + 1)
 #define ISLAND_MAX 400
+static int dbg_on(void);
 static void view_mask(Hires *h, const HFrame *p) {
     const int W = p->vw, H = p->vh, N = W * H;
     uint8_t *mk = h->island; /* 0 = not view, 1 = view, not yet visited */
@@ -654,6 +659,11 @@ static void view_mask(Hires *h, const HFrame *p) {
             n++; acc |= h->vacc[j];
             int nb[4] = {x > 0 ? j - 1 : -1, x < W - 1 ? j + 1 : -1, y > 0 ? j - W : -1, y < H - 1 ? j + W : -1};
             for (int k = 0; k < 4; k++) if (nb[k] >= 0 && mk[nb[k]] == 1) { mk[nb[k]] = 2; h->isl_stack[sp++] = nb[k]; }
+        }
+        if (n >= 24 && n < ISLAND_MAX && !acc) {
+            int cnt[256] = {0}, many = 0;
+            for (int k = 0; k < n; k++) if (++cnt[p->buf[h->isl_stack[k]]] == 6) many++;
+            acc = many > 1;
         }
         uint8_t v = (uint8_t)(n < ISLAND_MAX && !acc ? 3 : 4);
         for (int k = 0; k < sp; k++) mk[h->isl_stack[k]] = v;
@@ -1240,6 +1250,28 @@ static void items_from_owner(HFrame *f, const uint8_t *buf, int vw, int vh, floa
     }
 }
 
+/* What is learned about the cockpit of a view (see view_mask) is forgotten
+ * when another view comes. That has another size on the screen in most
+ * cases, but not always: over the left and the right shoulder in the P-38,
+ * for instance. Without this the struts of the one stayed behind in the
+ * other as pixels of the cockpit: in the game's own resolution, and without
+ * the light of the hour. Such a change shows by itself: at once the 3D frame
+ * is on the screen in a good part of what was cockpit. */
+static void view_forget(Hires *h) {
+    memset(h->vacc, 0, sizeof h->vacc);
+    memset(h->ndiff, 0, sizeof h->ndiff); memset(h->nsame, 0, sizeof h->nsame);
+    memset(h->island, 0, sizeof h->island);
+}
+static int view_changed(const Hires *h, const HFrame *p) {
+    int cock = 0, open = 0, view = 0, shut = 0;   /* cockpit, and of that now view; view, and of that now cockpit */
+    for (int i = 0; i < p->vw * p->vh; i++)
+        if (NONVIEW(h, i)) { cock++; open += p->vmask[i]; }
+        else if (h->nsame[i] > 2) { view++; shut += !p->vmask[i]; }
+    int yes = open > cock / 8 + 100 || (open > cock / 25 + 50 && shut > view / 25 + 50);
+    if (dbg_on()) fprintf(stderr, "[hires] cockpit %d open %d view %d shut %d%s\n", cock, open, view, shut, yes ? ": another view" : "");
+    return yes;
+}
+
 /* The pending frame is completely on the screen once the present routine
  * has returned (it copies the frame during the call): from then on it is
  * used, with the mask of where the screen shows it. Using a frame while it
@@ -1256,6 +1288,11 @@ static void promote(Hires *h, Machine *m) {
         for (int x = 0; x < p->vw; x++) {
             int i = r * p->vw + x;
             p->vmask[i] = vram[(r + p->sy) * 320 + x + p->sx] == p->buf[i];
+        }
+    if (view_changed(h, p)) view_forget(h);
+    for (int r = 0; r < p->vh; r++)
+        for (int x = 0; x < p->vw; x++) {
+            int i = r * p->vw + x;
             same += p->vmask[i];
             if (!p->vmask[i]) { if (h->ndiff[i] < 65535) h->ndiff[i]++; }
             else if (h->nsame[i] < 65535) h->nsame[i]++;
@@ -1282,9 +1319,7 @@ void hires_present(Hires *h, Machine *m, CPU *c) {
     int vok = vw >= 16 && vw <= 320 && vh > 8 && vh <= VIEW_MAX && sx + vw <= 320 && sy + vh <= 200;
     /* watch which screen pixels this present call writes */
     if (vw != h->vacc_vw || vh != h->vacc_vh || off != h->vacc_off) {
-        memset(h->vacc, 0, sizeof h->vacc);
-        memset(h->ndiff, 0, sizeof h->ndiff); memset(h->nsame, 0, sizeof h->nsame);
-        memset(h->island, 0, sizeof h->island);
+        view_forget(h);
         memset(h->lsum, 0, sizeof h->lsum); h->lox = LINE_OX; h->loy = LINE_OY;
         memset(h->psum, 0, sizeof h->psum); h->pox = POLY_OX; h->poy = POLY_OY;
         h->vacc_vh = vh; h->vacc_vw = vw; h->vacc_off = off;

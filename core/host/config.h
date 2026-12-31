@@ -2,7 +2,7 @@
 #ifndef LWAC_CONFIG_H
 #define LWAC_CONFIG_H
 
-#define STK_BUTTONS 12
+#define STK_BUTTONS 32
 
 typedef struct Config {
     char gamedir[1024];
@@ -48,7 +48,7 @@ typedef struct Config {
     int rstick_views;
     int diag_keys;       /* Ctrl+F2, Ctrl+F3 and Ctrl+F5 (for testing) */
     /* flight stick: any joystick that is not a gamepad */
-    char stk[STK_BUTTONS][32]; /* button1..button12 */
+    char stk[STK_BUTTONS][32]; /* button1..button32 */
     int stk_ax_x, stk_ax_y, stk_ax_thr, stk_ax_rud; /* axis numbers, -1 = not used */
     int stk_thr_invert, stk_hat_views;
     float stk_deadzone;

@@ -328,7 +328,8 @@ void machine_mouse_buttons(Machine *m, int buttons);
 int machine_mouse_visible(Machine *m);   /* the buttons as the game sees them */
 void machine_joystick(Machine *m, float x, float y, float x2, float y2, int buttons);
 
-/* render current display into 640x400 or 320x200 RGBA; returns 1 if valid */
+/* render the current display into rgba (room for 640 x 480 pixels: text screens
+ * are 720 x 400, 640 x 350 or 640 x 200); returns 1 if valid */
 int machine_render(Machine *m, uint32_t *rgba, int *w, int *h);
 extern int machine_raw_render;   /* tests: the memory as it is now, not the monitor's picture (GAME.scan_display) */
 /* pull audio frames (stereo s16); returns frames written */

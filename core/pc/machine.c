@@ -1038,6 +1038,7 @@ void machine_joystick(Machine *m, float x, float y, float x2, float y2, int butt
 }
 
 /* ------------------------------------------------------------------ render */
+#include "text_fonts.inc"
 static const uint8_t font8x8[256][8] = {
 #include "font8x8.inc"
 };
@@ -1114,22 +1115,25 @@ static int render_lines(Machine *m, uint32_t *rgba, int *w, int *h, int y0, int 
         return 1;
     }
     if (y0 > 0) return 1;   /* the monitor's bands: the text modes are drawn whole by the first call */
-    /* text mode 80x25 rendered with 8x8 font -> 640x200 */
-    *w = 640; *h = 200;
+    /* text mode, 80 x 25, with the characters of the card (code page 437) */
+    int ega_ = GAME.monitor_ega ? GAME.monitor_ega(m) : GAME.ega_monitor;
+    int lines = GAME.text_lines ? GAME.text_lines : ega_ ? 14 : 16, dots = lines == 16 ? 9 : 8;
+    const uint8_t *font = lines == 16 ? font_vga16[0] : lines == 14 ? font_ega14[0] : font_cga8[0];
+    int W = *w = 80 * dots; *h = 25 * lines;
     static const uint8_t ega[16][3] = {
         {0,0,0},{0,0,42},{0,42,0},{0,42,42},{42,0,0},{42,0,42},{42,21,0},{42,42,42},
         {21,21,21},{21,21,63},{21,63,21},{21,63,63},{63,21,21},{63,21,63},{63,63,21},{63,63,63}};
+    uint32_t pal[16];
+    for (int i = 0; i < 16; i++) pal[i] = 0xFF000000u | ((uint32_t)(ega[i][2] * 4) << 16) | ((uint32_t)(ega[i][1] * 4) << 8) | (uint32_t)(ega[i][0] * 4);
     for (int row = 0; row < 25; row++)
         for (int col = 0; col < 80; col++) {
-            uint8_t ch = m->mem[0xB8000 + (row * 80 + col) * 2];
-            uint8_t at = m->mem[0xB8000 + (row * 80 + col) * 2 + 1];
-            for (int yy = 0; yy < 8; yy++) {
-                uint8_t bits = font8x8[ch][yy];
-                for (int xx = 0; xx < 8; xx++) {
-                    int ci = (bits & (0x80 >> xx)) ? (at & 15) : (at >> 4) & 7;
-                    uint32_t col32 = 0xFF000000u | ((uint32_t)(ega[ci][2] * 4) << 16) | ((uint32_t)(ega[ci][1] * 4) << 8) | (uint32_t)(ega[ci][0] * 4);
-                    rgba[(row * 8 + yy) * 640 + col * 8 + xx] = col32;
-                }
+            const uint8_t *cell = m->mem + 0xB8000 + (row * 80 + col) * 2, *shape = font + cell[0] * lines;
+            uint32_t ink = pal[cell[1] & 15], paper = pal[(cell[1] >> 4) & 7];
+            for (int yy = 0; yy < lines; yy++) {
+                uint32_t *to = rgba + (row * lines + yy) * W + col * dots;
+                for (int xx = 0; xx < 8; xx++) to[xx] = shape[yy] & (0x80 >> xx) ? ink : paper;
+                /* the ninth column of a VGA card: empty, but line drawing goes on */
+                if (dots == 9) to[8] = (cell[0] & 0xE0) == 0xC0 ? to[7] : paper;
             }
         }
     return 1;

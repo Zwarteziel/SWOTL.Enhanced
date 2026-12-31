@@ -564,6 +564,9 @@ chosen:;
 }
 
 void crtgl_overlay(CrtGL *g, const uint32_t *rgba, int w, int h, int x, int y, int scale) {
+    crtgl_overlay_to(g, rgba, w, h, x, y, w * scale, h * scale, 0);
+}
+void crtgl_overlay_to(CrtGL *g, const uint32_t *rgba, int w, int h, int x, int y, int dw, int dh, int smooth) {
     int ow, oh;
     SDL_GetWindowSizeInPixels(g->win, &ow, &oh);
     p_glActiveTexture(GL_TEXTURE0);
@@ -573,7 +576,7 @@ void crtgl_overlay(CrtGL *g, const uint32_t *rgba, int w, int h, int x, int y, i
     g->ovl_w = w; g->ovl_h = h;
     p_glEnable(GL_BLEND);
     p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    draw_simple(g, g->ovl_tex, w, h, 0, 0, x, y, w * scale, h * scale, oh);
+    draw_simple(g, g->ovl_tex, w, h, smooth, smooth ? (float)((dw + w - 1) / w) : 0, x, y, dw, dh, oh);
     p_glDisable(GL_BLEND);
 }
 

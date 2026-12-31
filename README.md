@@ -4,7 +4,7 @@
 
 # SWOTL Enhanced
 
-Version 0.2.36
+Version 0.2.37
 
 In 1991, Lucasfilm Games released their third WW2 air-combat game, called
 **Secret Weapons of the Luftwaffe**. This enhanced version lets you play the
@@ -38,6 +38,9 @@ _Controls_
 
 - **Keyboard flying** By default the arrow keys drive a smooth virtual joystick while you fly. Reset with `keyboard_flight=classic`
 
+_Settings menu_
+- **Settings while you play** Ctrl+M opens a menu in the style of a DOS text screen with nearly all settings, each with a short explanation. The game waits while it is open. The tab Input has a page for the gamepad and one for a flight stick, with up to 32 buttons. Choose amber, green, white, ice blue or your own colours.
+
 _Gameplay_
 - **Speed** The title bar shows the game's speed (`speed`): emulated time against real time. At 100% the game runs as fast as on a real PC.
 
@@ -56,7 +59,8 @@ _Gameplay_
 2. Start `SWOTL-Enhanced.exe`.
 
 On first start the program writes `swotl-enhanced.ini` next to the exe. All
-settings are in that file, each with a short explanation. When you start a new
+settings are in that file, each with a short explanation; most of them are also
+in the settings menu (Ctrl+M). When you start a new
 version for the first time, it rewrites the file in its own layout: your values
 stay as they are, new settings are added, and every setting gets its current
 explanation. The old file is kept as `swotl-enhanced.ini.bak`. Your own
@@ -67,6 +71,7 @@ comments in the file are not carried over.
 | Key | Action |
 |---|---|
 | Alt+Enter or F11 | Full screen on/off |
+| Ctrl+M | Settings menu; the game waits (gamepad: press both sticks in) |
 | Ctrl+F10 | Release or capture the mouse |
 | F12 | Screenshot (`swotlNNNN.bmp`) |
 | Ctrl+F11 / Ctrl+F12 | Lower / raise the CPU speed limit |
@@ -104,7 +109,8 @@ All other keys go to the game. See `SWOTL.DOC` for the game's own keys.
 | Start | Pause (Alt+P) |
 | Back | Esc |
 
-You can change every button in the `[gamepad]` section of the ini file.
+You can change every button in the settings menu (Ctrl+M, tab Input, Controller)
+or in the `[gamepad]` section of the ini file.
 
 **Rudder.** SWOTL has a rudder only with advanced flight controls: set
 `advanced=1` in `[game]`. Without it the rudder keys (F5-F9) do nothing, and a
@@ -167,8 +173,8 @@ change `axis_throttle`.
 
 The `[joystick]` section of the ini file sets the axes (`axis_x`, `axis_y`,
 `axis_throttle`, `axis_rudder` for pedals or a twist grip), the dead zone, the
-hat (`hat_views`) and the buttons (`button1` to `button12`, the same values as
-the gamepad buttons). `stick_curve` and `stick_range` apply to the flight stick
+hat (`hat_views`) and the buttons (`button1` to `button32`, the same values as
+the gamepad buttons). They are also in the settings menu (tab Input, Joystick). `stick_curve` and `stick_range` apply to the flight stick
 too.
 
 ## CRT shader
@@ -342,11 +348,12 @@ Limits of this first version:
 ## Building from source
 
 The Windows build is cross-compiled on Linux with mingw-w64 and a static SDL3
-3.2 (see `build.sh`). The emulation layer is in `core/` (a git subtree of
+3.4 (see `build.sh`). The emulation layer is in `core/` (a git subtree of
 [ZWZ.DOS.Enhanced.Core](https://github.com/Zwarteziel/ZWZ.DOS.Enhanced.Core), the core shared by the Enhanced projects).
 SWOTL's own parts are `src/game.c` (the game profile: command line, settings,
 the game's frame routine and throttle), `src/hires.c` (the high-resolution
-3D view), `src/hires_sse41.c` (the same for processors with SSE4.1) and `src/light.c` (the time of day). `core/tools/headless.c` runs the game without a window from a script
+3D view), `src/hires_sse41.c` (the same for processors with SSE4.1), `src/light.c` (the time of day)
+and `src/menu.c` (its settings in the settings menu). `core/tools/headless.c` runs the game without a window from a script
 with key presses, mouse clicks and screenshots, for tests; the environment
 variable `LWAC_CLOCK` (seconds since 1970) starts the game's clock at a fixed
 time, so that test runs repeat exactly.
@@ -361,6 +368,9 @@ time, so that test runs repeat exactly.
   (c) The DOSBox Staging Team, Hyllian, Tyrells and others. See the README in
   that folder.
 - SDL3 (linked statically in the Windows build): zlib licence.
+- Characters of the settings menu and the DOS text screen (`core/pc/text_fonts.inc`): from the Ultimate Oldschool PC Font Pack
+  by VileR (https://int10h.org/oldschool-pc-fonts/), CC BY-SA 4.0, changed from outlines to bits.
+  See `core/third_party/LICENSE.oldschool-pc-fonts`.
 - 8x8 BIOS font (`core/pc/font8x8.inc`): derived from font8x8 by Daniel Hepper
   (public domain).
 - Secret Weapons of the Luftwaffe is (c) Lucasfilm Games / LucasArts. No game
