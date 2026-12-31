@@ -39,7 +39,7 @@ _Controls_
 - **Keyboard flying** By default the arrow keys drive a smooth virtual joystick while you fly. Reset with `keyboard_flight=classic`
 
 _Settings menu_
-- **Settings while you play** Ctrl+M opens a menu in the style of a DOS text screen with nearly all settings, each with a short explanation. The game waits while it is open. The tab Input has a page for the gamepad and one for a flight stick, with up to 32 buttons. Choose amber, green, white, ice blue or your own colours.
+- **Settings while you play** Ctrl+M opens a menu in the style of a DOS text screen with nearly all settings, each with a short explanation. The game waits while it is open. The tab Input has a page for the gamepad and one for a flight stick, with up to 32 buttons. Its colours are ice blue; amber, green, white or your own colours are there too.
 
 _Gameplay_
 - **Speed** The title bar shows the game's speed (`speed`): emulated time against real time. At 100% the game runs as fast as on a real PC.

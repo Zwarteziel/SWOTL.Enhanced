@@ -251,6 +251,7 @@ const GameInfo GAME = {
     .dos_setup = dos_setup,
     .key_note = key_note,
     .menu = swotl_menu,
+    .menu_theme = "ice",
     .menu_custom = swotl_menu_custom,
     .menu_actions = swotl_menu_actions,
     .key = key,
